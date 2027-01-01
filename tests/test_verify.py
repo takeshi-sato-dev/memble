@@ -1,6 +1,6 @@
 """Tests for the verification stage.
 
-Each of the eight properties that memble measures is exercised twice: on a
+Each of the nine properties that memble measures is exercised twice: on a
 system that holds it and on a system built to break it. A check that cannot
 fail is not a check, so the failing case matters as much as the passing one.
 
@@ -35,7 +35,7 @@ def write_system(d, n_upper=40, n_lower=40, tm_offset=0.0, box=(6.0, 6.0, 12.0),
                  n_res=20, seed=3):
     """Write a small bilayer with a transmembrane helix through it.
 
-    Every argument is a way of breaking one of the eight properties.
+    Every argument is a way of breaking one of the nine properties.
     """
     import random
     rng = random.Random(seed)
@@ -354,3 +354,134 @@ def test_a_drifting_membrane_is_held_back(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ------------------------------------------------- side of the N-terminus
+
+ARGS = dict(ss_string="C" * 20, tm_resids="1-20", water_nm=1.0, min_dist=0.05)
+
+
+def turn_over(d):
+    """Mirror the protein through the midplane; the N-terminus is then up."""
+    gro = os.path.join(d, "system.gro")
+    with open(gro) as fh:
+        rows = fh.read().split("\n")
+    n = int(rows[1])
+    box_z = float(rows[2 + n].split()[2])
+    for i in range(2, 2 + n):
+        if rows[i][5:8] == "ALA":
+            rows[i] = "%s%8.3f%s" % (rows[i][:36], box_z - float(rows[i][36:44]),
+                                     rows[i][44:])
+    with open(gro, "w") as fh:
+        fh.write("\n".join(rows))
+
+
+def test_an_inverted_protein_fails_the_side_check_and_no_other(tmp_path):
+    d = str(tmp_path)
+    write_system(d)                       # residue 1 is the lowest: down
+    code, rep = run_verify(d, nterm_side="down", **ARGS)
+    assert rep["result"] == "PASS" and code == 0
+    turn_over(d)
+    code, rep = run_verify(d, nterm_side="down", **ARGS)
+    assert [r["check"] for r in rep["checks"] if not r["pass"]] == ["nterm_side"]
+    assert status_of(rep, "nterm_side")["measured"] == ["up"]
+    assert code != 0
+
+
+def test_the_side_has_to_be_stated_where_the_leaflets_differ(tmp_path):
+    d = str(tmp_path)
+    write_system(d)
+    _, rep = run_verify(d, expect_upper="CHOL:1 POPC:1",
+                        expect_lower="CHOL:1 POPC:1", **ARGS)
+    assert status_of(rep, "nterm_side")["pass"] is True
+    _, rep = run_verify(d, expect_upper="CHOL:1 POPC:1",
+                        expect_lower="CHOL:1.05 POPC:1", **ARGS)
+    r = status_of(rep, "nterm_side")
+    assert r["pass"] is False and "NTERM_SIDE was not given" in r["detail"]
+
+
+def test_a_range_the_protein_does_not_hold_fails(tmp_path):
+    d = str(tmp_path)
+    write_system(d)
+    _, rep = run_verify(d, nterm_side="down", **dict(ARGS, tm_resids="15-30"))
+    assert status_of(rep, "nterm_side")["pass"] is False
+
+
+def _heights(chains, cores, multi=False):
+    import numpy as np
+    sys.path.insert(0, ROOT)
+    import verify_system as v
+    resid = [r for c in chains for r, _ in c]
+    xyz = np.array([[0.0, 0.0, z] for c in chains for _, z in c])
+    return v.nterm_heights(resid, np.ones(len(resid), bool), xyz, 0.0, cores,
+                           multi)
+
+
+def test_one_inverted_chain_among_several_is_found():
+    up = [(r, 1.5 - 0.15 * (r - 65)) for r in range(54, 104)]
+    down = [(r, -z) for r, z in up]
+    h = _heights([up, up, down], [(65, 88)] * 3)
+    assert [v > 0 for v in h] == [True, True, False]
+
+
+def test_chains_numbered_on_from_each_other_are_told_apart():
+    a = [(r, 1.5 - 0.15 * (r - 10)) for r in range(1, 41)]
+    b = [(r, -1.5 + 0.15 * (r - 60)) for r in range(51, 91)]
+    h = _heights([a, b], [(10, 30), (60, 80)])
+    assert len(h) == 2 and h[0] > 0 > h[1]
+
+
+def test_a_folded_back_terminus_does_not_change_the_side_of_one_pass():
+    c = [(r, -2.5) for r in range(50, 65)]
+    c += [(r, 1.5 - 0.15 * (r - 65)) for r in range(65, 89)]
+    assert _heights([c], [(65, 88)])[0] > 0
+
+
+def test_a_chain_of_two_passes_is_read_from_its_n_terminus():
+    c = [(r, 2.5 - 0.2 * r) for r in range(1, 26)]
+    c += [(r, -2.5 + 0.2 * (r - 25)) for r in range(26, 53)]
+    assert _heights([c], [], multi=True)[0] > 0
+
+
+def test_copies_that_share_their_residue_numbers_are_all_counted(tmp_path):
+    d = str(tmp_path)
+    write_system(d)
+    gro = os.path.join(d, "system.gro")
+    with open(gro) as fh:
+        rows = fh.read().split("\n")
+    for i in range(12, 22):               # residues 11-20 become a second 1-10
+        rows[i] = "%5d%s" % (i - 11, rows[i][5:])
+    with open(gro, "w") as fh:
+        fh.write("\n".join(rows))
+    args = dict(ARGS, tm_resids="1-10", ss_string="C" * 10, n_copy=2)
+    _, rep = run_verify(d, nterm_side="down", **args)
+    assert status_of(rep, "secondary_structure")["pass"] is True
+    assert status_of(rep, "nterm_side")["measured"] == ["down", "down"]
+
+
+def test_a_build_that_cannot_start_says_why(tmp_path):
+    def start(pdb, **env):
+        e = dict(os.environ, M3_DIR=str(tmp_path), GMX="gmx", HELPER_REP="x",
+                 HELPER_POS="x", HELPER_ORI="x", HELPER_AREA="x",
+                 HELPER_ITP2STRUCT="x", **env)
+        e.pop("NTERM_SIDE", None)
+        return subprocess.run(["bash", os.path.join(ROOT, "memble.sh"), str(pdb)],
+                              capture_output=True, text=True, env=e,
+                              cwd=str(tmp_path))
+    p = start(tmp_path / "absent.pdb")
+    assert p.returncode == 1 and "protein PDB was not found" in p.stderr
+    pdb = tmp_path / "p.pdb"
+    pdb.write_text("END\n")
+    p = start(pdb, UPPER="CHOL:1 PSM:1", LOWER="CHOL:1 DOPS:1")
+    assert p.returncode == 1 and "NTERM_SIDE is not set" in p.stderr
+    assert not (tmp_path / "memble_work").exists()
+
+
+def test_an_overlap_of_one_residue_with_its_own_copy_is_found():
+    import numpy as np
+    sys.path.insert(0, ROOT)
+    import verify_system as v
+    xyz = np.array([[1.0, 1, 1], [2.0, 1, 1], [1.05, 1, 1], [3.0, 1, 1]])
+    d, pair = v.grid_min_distance([5, 6, 5, 6], ["ALA"] * 4, xyz,
+                                  np.array([6.0, 6, 6]), 0.12)
+    assert abs(d - 0.05) < 1e-6 and pair == ("5:ALA", "5:ALA")

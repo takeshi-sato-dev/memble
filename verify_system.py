@@ -21,6 +21,8 @@ that look ordinary.
   7. overlap               no two beads of different molecules are closer than
                            the minimum separation
   8. leaflet area          one lipid occupies the same area in both leaflets
+  9. nterm side            the N-terminus of every chain faces the leaflet that
+                           was asked for
 
 Usage:
   verify_system.py --gro system.gro --top system.top --itp-dir . \
@@ -47,7 +49,8 @@ SOLVENT = {"W", "WF", "NA", "CL", "ION", "NA+", "CL-", "TIP3", "SOL"}
 HEAD_PRIORITY = ("PO4", "PO1", "PO2", "ROH", "GL1", "GL0", "NC3", "GM1",
                  "AM1", "CNO")
 CHECKS = ("secondary_structure", "composition", "protein_placement", "charge",
-          "periodic_image", "water_layer", "overlap", "leaflet_area")
+          "periodic_image", "water_layer", "overlap", "leaflet_area",
+          "nterm_side")
 
 # What to do when a check fails. A gate that only says "FAIL" costs the user the
 # afternoon that the gate was meant to save.
@@ -76,7 +79,7 @@ REMEDY = {
         "  2. move the protein through the bilayer with Z_SHIFT, in nm:\n"
         "       export Z_SHIFT=0.4     (toward the upper leaflet)\n"
         "       export Z_SHIFT=-0.4    (toward the lower leaflet)\n"
-        "  3. a protein oriented upside down is fixed with NTERM_SIDE=up or down",
+        "  3. a protein oriented upside down is reported by the nterm_side check",
     "charge":
         "The system is not neutral, so GROMACS applies a uniform background charge\n"
         "and every electrostatic number is shifted.\n"
@@ -111,6 +114,17 @@ REMEDY = {
         "  2. lower the lipid density:  raise COBY_APL\n"
         "  3. for several copies:       raise SPACING_NM, or lower N_COPY\n"
         "  4. to keep this system and look at it:  export MEMBLE_ALLOW=overlap",
+    "nterm_side":
+        "The protein stands the wrong way up, or the side was never stated. Every\n"
+        "other check passes on an inverted protein, and the run then puts each\n"
+        "extramembrane part against the wrong leaflet.\n"
+        "  1. state the leaflet the N-terminus faces, and build again:\n"
+        "       export NTERM_SIDE=up      (N-terminus on the upper leaflet)\n"
+        "       export NTERM_SIDE=down    (N-terminus on the lower leaflet)\n"
+        "  2. check that TM_RANGE or TM_CORE names the residues that cross the\n"
+        "     membrane, in the numbering of the input PDB\n"
+        "  3. for an antiparallel assembly, or to accept the system as built:\n"
+        "       export MEMBLE_ALLOW=nterm_side",
 }
 
 
@@ -253,6 +267,62 @@ def parse_resids(spec):
     return out
 
 
+def parse_cores(tm_core, tm_resids):
+    """Transmembrane ranges in chain order: [(first, last), ...]"""
+    spec = [t.split(":")[-1] for t in (tm_core or "").split(";") if t.strip()]
+    if not spec and tm_resids:
+        spec = [tm_resids.replace(":", "-")]
+    out = []
+    for s in spec:
+        r = parse_resids(s)
+        if r:
+            out.append((min(r), max(r)))
+    return out
+
+
+def chain_residues(resid, is_prot, xyz, split_on_gap):
+    """Protein residues as [[(resid, mean z), ...] per chain], in file order.
+
+    A .gro file carries no chain name. Residue numbers rise along a chain, so a
+    number that falls opens the next one. With split_on_gap a jump opens one as
+    well, which separates chains numbered 1-50 and 60-110; a loop missing from
+    the structure is then also cut, and that does no harm where the
+    transmembrane range is known, since a piece without the range is passed by.
+    """
+    chains, prev = [], None
+    for i in np.flatnonzero(is_prot):
+        r, z = resid[i], float(xyz[i, 2])
+        if r != prev:
+            if prev is None or r < prev or (split_on_gap and r > prev + 1):
+                chains.append([])
+            chains[-1].append([r, []])
+            prev = r
+        chains[-1][-1][1].append(z)
+    return [[(r, float(np.mean(z))) for r, z in c] for c in chains]
+
+
+def nterm_heights(resid, is_prot, xyz, midplane, cores, multi_tm):
+    """Height in nm of the N-terminal end of each chain, positive for up.
+
+    With a transmembrane range, half the rise from the last three residues of
+    the range to the first three: an extramembrane part that folds back does not
+    enter. For a multi-pass chain, whose two ends can lie on one side, and where
+    no range was given, the height of the N-terminal residues over the midplane.
+    """
+    out = []
+    if cores and not multi_tm:
+        for ch in chain_residues(resid, is_prot, xyz, True):
+            a, b = cores[len(out) % len(cores)]
+            z = [h for r, h in ch if a <= r <= b]
+            if len(z) == b - a + 1 and len(z) >= 2:
+                k = min(3, len(z) // 2)
+                out.append(0.5 * (np.mean(z[:k]) - np.mean(z[-k:])))
+    else:
+        for ch in chain_residues(resid, is_prot, xyz, False):
+            out.append(np.mean([h for _, h in ch[:3]]) - midplane)
+    return [float(v) for v in out]
+
+
 # ----------------------------------------------------------------- checks
 
 class Report:
@@ -287,6 +357,14 @@ def main():
     ap.add_argument("--n-copy", type=int, default=1)
     ap.add_argument("--ss-mode", default="")
     ap.add_argument("--tm-resids", default="")
+    ap.add_argument("--tm-core", default="",
+                    help="per-chain transmembrane ranges, 'A:65-88;B:65-88'")
+    ap.add_argument("--multi-tm", action="store_true",
+                    help="each chain crosses the membrane several times")
+    ap.add_argument("--nterm-side", choices=["up", "down"], default=None,
+                    help="leaflet the N-terminus of every chain has to face")
+    ap.add_argument("--nterm-tol", type=float, default=0.3,
+                    help="height in nm below which a chain has no side")
     ap.add_argument("--expect-upper", default="")
     ap.add_argument("--expect-lower", default="")
     ap.add_argument("--water-nm", type=float, default=0.0)
@@ -331,8 +409,9 @@ def main():
                 else float("nan"))
 
     # --- 1. secondary structure ------------------------------------------
-    prot_resids = sorted(set(resid[i] for i in range(len(resn)) if is_prot[i]))
-    n_prot_res = len(prot_resids)
+    # Counted along the file and not as a set of numbers: the chains of several
+    # copies carry the numbers of the input structure, so they share them.
+    n_prot_res = sum(len(c) for c in chain_residues(resid, is_prot, xyz, False))
     if "secondary_structure" in skip:
         rep.add("secondary_structure", True, "skipped by --allow", skipped=True)
     elif not args.ss_string:
@@ -578,6 +657,46 @@ def main():
                     "the leaflets are matched; the largest difference is %.1f%%"
                     % d, measured=round(d, 2), expected="within the tolerance")
 
+    # --- 9. side of the N-terminus ----------------------------------------
+    # The axis a protein is oriented on has no sign, so a protein can be built
+    # upside down. It then sits at the right depth, in a neutral system, with
+    # every lipid where it was asked for, and the eight checks above all pass.
+    if "nterm_side" in skip:
+        rep.add("nterm_side", True, "skipped by --allow", skipped=True)
+    elif not is_prot.any():
+        rep.add("nterm_side", True, "the system holds no protein", skipped=True)
+    else:
+        cores = parse_cores(args.tm_core, args.tm_resids)
+        n_want = len(cores) if len(cores) > 1 else args.n_copy
+        h = nterm_heights(resid, is_prot, xyz, midplane, cores, args.multi_tm)
+        # a peripheral partner follows the chains it was placed beside
+        if cores or args.multi_tm:
+            h = h[:n_want]
+        sides = ["up" if v > args.nterm_tol else
+                 "down" if v < -args.nterm_tol else "unclear" for v in h]
+        asym = parse_ratio(args.expect_upper) != parse_ratio(args.expect_lower)
+        found = ", ".join("chain %d %s" % (i, s) for i, s in enumerate(sides, 1))
+        want = args.nterm_side
+        if cores and not args.multi_tm and len(h) < n_want:
+            ok, detail = False, (
+                "the transmembrane range was found in %d of %d chains, so the "
+                "side of the others is not known" % (len(h), n_want))
+        elif want:
+            ok = all(s == want for s in sides)
+            detail = ("the N-terminus of every chain faces %s" % want if ok else
+                      "NTERM_SIDE=%s was asked for and the system holds %s"
+                      % (want, found))
+        elif asym:
+            ok, detail = False, (
+                "the two leaflets differ and NTERM_SIDE was not given, so the "
+                "side was left to chance: %s" % found)
+        else:
+            ok, detail = True, (
+                "the two leaflets are alike and no side was asked for: %s" % found)
+        rep.add("nterm_side", ok, detail, measured=sides,
+                expected=want or "NTERM_SIDE=up or down" if (want or asym)
+                else "either side")
+
     # ----------------------------------------------------------------- out
     meta = {}
     if args.meta and os.path.isfile(args.meta):
@@ -636,7 +755,10 @@ def grid_min_distance(resid, resn, xyz, box, floor):
     Cells of the side of the floor distance keep this linear in the number of
     beads, so a system of a million beads is checked in seconds.
     """
-    mol = np.array(["%d:%s" % (resid[i], resn[i]) for i in range(len(resn))])
+    label = ["%d:%s" % (resid[i], resn[i]) for i in range(len(resn))]
+    # The copies of a protein share their residue numbers, so a residue is told
+    # by where it stands in the file and not by its number.
+    mol = np.cumsum([0] + [label[i] != label[i - 1] for i in range(1, len(label))])
     cell = max(floor, 0.05) * 2.0
     dims = np.maximum((box / cell).astype(int), 1)
     idx = np.floor(xyz / cell).astype(int) % dims
@@ -663,7 +785,7 @@ def grid_min_distance(resid, resn, xyz, box, floor):
             r[same] = np.inf
             j = int(np.argmin(r))
             if r[j] < best:
-                best, pair = float(r[j]), (mol[i], mol[near[j]])
+                best, pair = float(r[j]), (label[i], label[near[j]])
     if best == float("inf"):
         return float("inf"), ("", "")
     return best, pair

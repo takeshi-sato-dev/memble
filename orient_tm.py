@@ -284,10 +284,18 @@ def main():
     # Optionally fix the up/down sense so a chosen terminus faces +z. The bundle
     # axis (and a single-helix principal axis) has an arbitrary sign, so without
     # this a multi-pass receptor can come out inverted (N-terminus on the wrong
-    # leaflet). cas is in file order, so cas[0] is the N-terminus.
+    # leaflet). One helix is read from its own two ends, so a folded
+    # extramembrane part does not enter; a bundle is read from the N-terminus
+    # against its center, since an even number of passes ends where it began.
+    # verify_system.py reads the finished system by the same rule.
     if args.nterm_side:
-        nz = float((R @ (cas[0][2] - tm_centroid))[2])
-        cz = float((R @ (cas[-1][2] - tm_centroid))[2])
+        k = min(3, max(1, len(tm) // 2))
+        if runs:
+            nz = float(np.mean([(R @ (c[2] - tm_centroid))[2] for c in cas[:3]]))
+            cz = 0.0
+        else:
+            nz = float(np.mean([(R @ (cas[i][2] - tm_centroid))[2] for i in tm[:k]]))
+            cz = float(np.mean([(R @ (cas[i][2] - tm_centroid))[2] for i in tm[-k:]]))
         need_flip = (args.nterm_side == "up" and nz < cz) or \
                     (args.nterm_side == "down" and nz > cz)
         if need_flip:

@@ -120,7 +120,7 @@ Asymmetric bilayer, explicit box, thicker water, lower temperature:
 
 ```
 UPPER="CHOL:1 DPSM:2 POPC:1" LOWER="POPC:3 POPE:1" \
-BOX_X=60 BOX_Y=50 WATER_NM=3 TEMP=300 \
+NTERM_SIDE=up BOX_X=60 BOX_Y=50 WATER_NM=3 TEMP=300 \
 M3_DIR=~/m3lipidome GMX=gmx \
 ./memble protein_AA.pdb
 ```
@@ -171,7 +171,7 @@ difference. `memble_build.json` records the difference of every pass in
 | `PREBUILT_MULTI` | 0 | `1` uses the chains already assembled in the input PDB instead of replicating one chain |
 | `MULTI_TM` | 0 | `1` orients a multi-pass TM bundle (e.g. a 7-TM GPCR) on its helix bundle instead of one principal axis: every membrane-length helix is detected from DSSP and the membrane normal is set to the mean helix axis |
 | `MULTI_TM_MINLEN` | 12 | minimum helix length (residues) counted as a TM helix in `MULTI_TM` orientation |
-| `NTERM_SIDE` | unset | `up` or `down`: force the N-terminus to face +z (upper leaflet) or -z (lower leaflet). The orientation axis sign is otherwise arbitrary, so a multi-pass receptor can come out inverted. For a GPCR the N-terminus is extracellular, so `up` puts the extracellular side on the upper leaflet |
+| `NTERM_SIDE` | unset | `up` or `down`: the N-terminus faces +z (upper leaflet) or -z (lower leaflet). Required where the two leaflets differ, since the sign of the orientation axis is otherwise arbitrary and the protein can come out inverted. Applies to one chain, to `MULTI_TM` and to `PREBUILT_MULTI`. For a GPCR the N-terminus is extracellular, so `up` puts the extracellular side on the upper leaflet |
 | `RES_KEEP` | unset | per-chain residues to keep with `PREBUILT_MULTI`, e.g. `A:54-103;B:54-103` |
 | `AREA_TOL` | 0.08 | largest leaflet area difference accepted |
 | `AREA_HARD_TOL` | 0.25 | an asymmetric build stops above this difference |
@@ -234,14 +234,14 @@ Four files record what the system is and how it was built:
 
 | File | Holds |
 | --- | --- |
-| `memble_report.txt`, `memble_report.json` | the eight properties measured on the finished system, and what to do about any that failed |
+| `memble_report.txt`, `memble_report.json` | the nine properties measured on the finished system, and what to do about any that failed |
 | `memble_build.json` | the checksum of the input structure, the secondary structure string, the composition, the box, the temperature, the salt concentration, and the versions of COBY, martinize2 and GROMACS, and the leaflet difference of every balance pass |
 | `leaflet_area.json` | the measured area of every lipid in each leaflet, the area the protein occupies, and how much of each leaflet is made of lipids that both leaflets hold |
 | `equilibration.json` | the area drift and the surface tension over the second half of the last equilibration stage |
 
 ## What memble checks before it writes the run files
 
-`run.sh` is written only when all eight of these hold. A check that fails prints
+`run.sh` is written only when all nine of these hold. A check that fails prints
 what failed and what to do about it, and `MEMBLE_ALLOW` accepts one by name.
 
 1. The secondary structure string covers every residue of the protein.
@@ -252,6 +252,14 @@ what failed and what to do about it, and `MEMBLE_ALLOW` accepts one by name.
 6. The water above and below the bilayer reaches the requested depth.
 7. No two beads of different molecules are closer than 0.12 nm.
 8. A lipid present in both leaflets occupies the same area in both.
+9. The N-terminus of every chain faces the leaflet named by `NTERM_SIDE`.
+
+The ninth is there because the other eight pass on a protein that is upside
+down. The axis a protein is oriented on has no sign, so `NTERM_SIDE` states it,
+for one chain, for a multi-pass bundle and for a prebuilt assembly alike. A build
+whose two leaflets differ stops at the start when `NTERM_SIDE` is not set. An
+antiparallel assembly has no single side; build it with `NTERM_SIDE` unset and
+`MEMBLE_ALLOW=nterm_side`.
 
 The leaflet areas are measured, not looked up. Each leaflet is tessellated in
 the membrane plane, with every lipid and every protein bead inside the leaflet
@@ -325,7 +333,7 @@ python3 -m pytest tests/ -v
 
 The suite exercises each helper on synthetic inputs: orientation tilt, grid
 placement and separation, automatic and explicit head-bead restraint injection,
-the leaflet area check for both a balanced and a mismatched bilayer, the eight
+the leaflet area check for both a balanced and a mismatched bilayer, the nine
 properties of the verification gate on a passing and a failing system, and the
 balance pass on a sequence of measurements it improves and one it does not.
 

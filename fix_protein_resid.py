@@ -154,6 +154,10 @@ def main():
     if not prot_instances:
         print("fix_protein_resid: no protein molecules found; nothing to do")
         return
+    # Copies of one chain were written from one structure, so each of them takes
+    # the numbers of that structure.
+    if len(chains) == 1 and len(prot_instances) > 1:
+        chains = chains * len(prot_instances)
     if len(prot_instances) != len(chains):
         print("fix_protein_resid: WARNING %d protein chains in topology but %d in "
               "%s; mapping the overlap in order"

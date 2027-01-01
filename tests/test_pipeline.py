@@ -1417,3 +1417,79 @@ def test_the_build_record_carries_the_areas_handed_to_the_packing():
     # the values written are the ones the packing was given, not measurements
     assert '"apl_upper_nm2": "%s",\\n\' "$APL_UP"' in src
     assert '"apl_lower_nm2": "%s",\\n\' "$APL_LO"' in src
+
+
+# ------------------------------------------------ prebuild_orient N-term side
+def _write_helices(path, tops):
+    """One CA helix per entry of `tops`; True starts the chain at the top."""
+    import math
+    rows, k = [], 0
+    for c, top in enumerate(tops):
+        x0, y0 = 30.0 * (c % 3), 25.0 * (c // 3) + 4.0 * (c % 2)
+        for i in range(30):
+            k += 1
+            z = (21.75 - 1.5 * i) * (1 if top else -1)
+            t = math.radians(100 * i)
+            rows.append("ATOM  %5d  CA  ALA %s%4d    %8.3f%8.3f%8.3f  1.00  0.00"
+                        % (k, "ABCDEFGH"[c], 60 + i, x0 + 2.3 * math.cos(t),
+                           y0 + 2.3 * math.sin(t), z + 0.3 * (c % 3)))
+    path.write_text("\n".join(rows) + "\nEND\n")
+    return ";".join("%s:60-89" % "ABCDEFGH"[c] for c in range(len(tops)))
+
+
+def test_prebuild_orient_puts_every_chain_on_the_side_asked_for(tmp_path):
+    import numpy as np
+    for n in (1, 2, 4, 8):
+        for top in (True, False):
+            pdb = tmp_path / "in.pdb"
+            keep = _write_helices(pdb, [top] * n)
+            src = np.array([[float(l[30:38]), float(l[38:46]), float(l[46:54])]
+                            for l in open(pdb) if l.startswith("ATOM")])
+            for side in ("up", "down"):
+                out = tmp_path / "out.pdb"
+                run("prebuild_orient.py", "--in", pdb, "--out", out,
+                    "--keep", keep, "--nterm-side", side)
+                xyz = np.array([[float(l[30:38]), float(l[38:46]), float(l[46:54])]
+                                for l in open(out) if l.startswith("ATOM")])
+                for c in range(n):
+                    first, last = xyz[30 * c, 2], xyz[30 * c + 29, 2]
+                    assert (first > last) == (side == "up"), (n, top, side, c)
+                # a rigid turn: distances and handedness are both kept
+                d0 = np.linalg.norm(src - src[0], axis=1)
+                d1 = np.linalg.norm(xyz - xyz[0], axis=1)
+                assert np.allclose(d0, d1, atol=5e-3)
+                v0 = np.linalg.det(src[[1, 2, 3]] - src[0])
+                v1 = np.linalg.det(xyz[[1, 2, 3]] - xyz[0])
+                assert abs(v0 - v1) < 0.1
+
+
+def test_prebuild_orient_refuses_one_side_for_an_antiparallel_pair(tmp_path):
+    import subprocess
+    import sys
+    pdb = tmp_path / "in.pdb"
+    keep = _write_helices(pdb, [True, False])
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    p = subprocess.run([sys.executable, os.path.join(root, "prebuild_orient.py"),
+                        "--in", str(pdb), "--out", str(tmp_path / "o.pdb"),
+                        "--keep", keep, "--nterm-side", "up"],
+                       capture_output=True, text=True)
+    assert p.returncode != 0 and "start from both" in p.stderr
+
+
+def test_fix_protein_resid_numbers_every_copy_of_one_chain(tmp_path):
+    (tmp_path / "p.itp").write_text(
+        "[ moleculetype ]\nP 1\n[ atoms ]\n" +
+        "".join("%d P2 %d ALA BB %d 0.0\n" % (i, i, i) for i in (1, 2, 3)))
+    top = tmp_path / "s.top"
+    top.write_text('#include "p.itp"\n[ molecules ]\nP 1\nP 1\n')
+    (tmp_path / "o.pdb").write_text("".join(
+        "ATOM  %5d  CA  ALA A%4d    %8.3f%8.3f%8.3f  1.00  0.00\n"
+        % (i, 53 + i, 0, 0, i) for i in (1, 2, 3)))
+    gro = tmp_path / "s.gro"
+    gro.write_text("t\n6\n" + "".join(
+        "%5dALA     BB%5d%8.3f%8.3f%8.3f\n" % (i, i, 1, 1, i)
+        for i in range(1, 7)) + "   5.0   5.0   9.0\n")
+    run("fix_protein_resid.py", "--gro", gro, "--oriented", tmp_path / "o.pdb",
+        "--top", top)
+    got = [int(l[:5]) for l in open(gro).read().split("\n")[2:8]]
+    assert got == [54, 55, 56, 54, 55, 56]

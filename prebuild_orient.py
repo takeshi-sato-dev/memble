@@ -138,6 +138,22 @@ def rotation_to_z(axis):
     return np.eye(3) + vx + vx @ vx * ((1 - c) / (s * s))
 
 
+def nterm_sides(core_atoms, coords):
+    """{chain: 'up'|'down'}, the side each transmembrane core starts from.
+
+    The sign is read per chain from the first and the last residue of the core,
+    so a folded extramembrane part cannot change the answer.
+    """
+    by_chain = {}
+    for a, c in zip(core_atoms, coords):
+        by_chain.setdefault(chain_of(a), {}).setdefault(resseq_of(a), []).append(c[2])
+    out = {}
+    for ch, res in by_chain.items():
+        first, last = np.mean(res[min(res)]), np.mean(res[max(res)])
+        out[ch] = "up" if first > last else "down"
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -147,6 +163,11 @@ def main():
     p.add_argument("--core", default="", help='TM core, e.g. "A:60-82;B:60-82"')
     p.add_argument("--no-rotate", action="store_true",
                    help="translate the core to z=0 but do not align its axis")
+    p.add_argument("--nterm-side", choices=["up", "down"], default=None,
+                   help="turn the assembly over, as one rigid body, so that the "
+                        "N-terminal end of every TM core faces +z (up) or -z "
+                        "(down). The sign of the membrane normal is otherwise "
+                        "arbitrary, so an assembly can come out inverted.")
     args = p.parse_args()
 
     keep = parse_ranges(args.keep)
@@ -176,6 +197,22 @@ def main():
     pivot = kept_xyz.mean(axis=0)
     kept_rot = (kept_xyz - pivot) @ R.T + pivot
     core_rot = (core_xyz - pivot) @ R.T + pivot
+
+    # The normal has an arbitrary sign, so the assembly can stand upside down.
+    # It is one rigid body, so one turn has to serve every chain; chains that
+    # start from opposite sides cannot all be put on the requested one.
+    if args.nterm_side:
+        sides = nterm_sides(core_atoms, core_rot)
+        if len(set(sides.values())) > 1:
+            sys.exit("ERROR: --nterm-side %s asks for one side, and the chains "
+                     "of the input start from both: %s. Leave NTERM_SIDE unset "
+                     "for an antiparallel assembly."
+                     % (args.nterm_side,
+                        ", ".join("%s %s" % kv for kv in sorted(sides.items()))))
+        if set(sides.values()) != {args.nterm_side}:
+            flip = np.diag([1.0, -1.0, -1.0])      # 180 degrees about x
+            kept_rot = (kept_rot - pivot) @ flip.T + pivot
+            core_rot = (core_rot - pivot) @ flip.T + pivot
 
     # 2) rigid translation: core centroid -> z = 0 (x,y left as is)
     dz = -core_rot[:, 2].mean()

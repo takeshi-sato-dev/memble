@@ -282,7 +282,8 @@ def build_page():
                  "on the upper leaflet, down for the lower leaflet. For a GPCR "
                  "the N-terminus is extracellular, so up places the "
                  "extracellular side on the upper leaflet. auto leaves the sign "
-                 "as computed.")
+                 "as computed, and a build whose two leaflets differ then "
+                 "stops and asks for the side.")
         st.caption("Backend tools required: COBY, martinize2, GROMACS, DSSP.")
 
     workdir = Path(out_dir).expanduser() if out_dir.strip() \
@@ -423,7 +424,7 @@ def build_page():
                 "vmd -e view.vmd                 # bonded view: system.psf + trajectory\n"
                 "#   chain P = the proteins, protein = all protein, chain M = membrane\n"
                 "bash run_md.sh 6.0              # minimize, then 6.1 .. 6.6, then prod\n"
-                "cat memble_report.txt           # the eight properties, as measured"
+                "cat memble_report.txt           # the nine properties, as measured"
                 % outloc, language="bash")
         else:
             st.error("Build stopped (exit %d). Every check that failed is named "

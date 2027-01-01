@@ -33,7 +33,7 @@
 #
 set -eo pipefail
 
-MEMBLE_VERSION=1.2.3
+MEMBLE_VERSION=1.3.0
 _SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 _START_DIR=$(pwd)
 _ARG1=${1:-}
@@ -148,55 +148,8 @@ HELPER_PRE=${HELPER_PRE:-}             # path to prebuild_orient.py (PREBUILT_MU
 PROT_FC=(1000 500 200 100 50 10); LIP_FC=(400 200 100 50 20 0)
 STAGE_DT=(0.002 0.005 0.010 0.015 0.020 0.020); STAGE_NS=(${STAGE_NS:-0.5 0.5 1 1 2 5})
 
-# Resolve every user-supplied path before the cd below. The build changes
-# directory into $WORK, so a relative path given on the command line would no
-# longer resolve: "./memble protein_AA.pdb" used to die at the first cp with
-# "No such file or directory". Resolve against the directory the command was
-# run from, and fail early with a clear message if the input is missing.
-_abs(){ case "$1" in ""|/*) printf '%s' "$1" ;; *) printf '%s/%s' "$(pwd)" "$1" ;; esac; }
-PEP_AA=$(_abs "$PEP_AA")
-M3_DIR=$(_abs "$M3_DIR")
-[ -z "$PARTNER_PDB" ] || PARTNER_PDB=$(_abs "$PARTNER_PDB")
-case "$DSSP" in ""|mdtraj|/*) ;; */*) DSSP=$(_abs "$DSSP") ;; esac
-[ -f "$PEP_AA" ] || stop "the protein PDB was not found: $PEP_AA" \
-  "Give the path to an all-atom PDB as the first argument:\n  memble.sh /path/to/protein.pdb\nA relative path is resolved against the directory you started memble in."
-[ -d "$M3_DIR" ] || stop "M3_DIR is not a directory: $M3_DIR" \
-  "M3_DIR points at the Martini 3 lipidome, the directory that holds the lipid\nitp files. Set it to the directory you unpacked the lipidome into:\n  export M3_DIR=/path/to/martini3-lipidome\n  ls \$M3_DIR/*.itp | head"
-[ -z "$PARTNER_PDB" ] || [ -f "$PARTNER_PDB" ] || stop "PARTNER_PDB was not found: $PARTNER_PDB" \
-  "PARTNER_PDB is the peripheral protein that memble places on one leaflet.\nGive the path to its all-atom PDB, or unset PARTNER_PDB to build the membrane\nprotein alone."
-
-WORK=$(pwd)/${OUTTAG}_work
-rm -rf "$WORK"                     # start clean: remove any previous build output
-mkdir -p "$WORK"; cd "$WORK"; cp "$PEP_AA" input_aa.pdb
-
-# --- parse composition (symmetric or asymmetric) ---
-sed_inplace(){ local e=$1; shift; local f; for f in "$@"; do sed "$e" "$f" > "$f.__si__" && mv "$f.__si__" "$f"; done; }
-
-# step <what memble is doing now>
-# The terminal shows where a build is in the pipeline, and how long it has taken
-# so far. A build that is rerun by the balance pass carries the same clock.
 _MEMBLE_T0=${_MEMBLE_T0:-$(date +%s)}; export _MEMBLE_T0
-_STEP=0
-_NSTEP=7
-step(){ _STEP=$((_STEP + 1))
-  printf '>>> [%d/%d] %s  (%ds)\n' "$_STEP" "$_NSTEP" "$1" "$(( $(date +%s) - _MEMBLE_T0 ))"; }
 elapsed(){ echo $(( $(date +%s) - _MEMBLE_T0 )); }
-
-# must <what this step does> <what to do about it> -- <command...>
-# A step that changes the system stops the build when it fails, and it says what
-# to do next. A step that only writes a viewer file keeps "|| true". The
-# distinction matters because a system whose vsites, water, ions or residue
-# numbers were never fixed still starts, still minimizes, and still returns
-# numbers that look ordinary.
-must(){
-  local what=$1 remedy=$2; shift 2
-  [ "$1" = "--" ] && shift
-  if ! "$@"; then
-    stop "$what failed." "$remedy" "$*"
-    MEMBLE_DEGRADED="${MEMBLE_DEGRADED}${MEMBLE_DEGRADED:+; }$what"
-    export MEMBLE_DEGRADED
-  fi
-}
 
 # stop <what happened> <what to do> [<command that failed>]
 # Every exit of memble goes through here, so every stop carries a remedy.
@@ -226,6 +179,66 @@ stop(){
   esac
   exit 1
 }
+
+# Resolve every user-supplied path before the cd below. The build changes
+# directory into $WORK, so a relative path given on the command line would no
+# longer resolve: "./memble protein_AA.pdb" used to die at the first cp with
+# "No such file or directory". Resolve against the directory the command was
+# run from, and fail early with a clear message if the input is missing.
+_abs(){ case "$1" in ""|/*) printf '%s' "$1" ;; *) printf '%s/%s' "$(pwd)" "$1" ;; esac; }
+PEP_AA=$(_abs "$PEP_AA")
+M3_DIR=$(_abs "$M3_DIR")
+[ -z "$PARTNER_PDB" ] || PARTNER_PDB=$(_abs "$PARTNER_PDB")
+case "$DSSP" in ""|mdtraj|/*) ;; */*) DSSP=$(_abs "$DSSP") ;; esac
+[ -f "$PEP_AA" ] || stop "the protein PDB was not found: $PEP_AA" \
+  "Give the path to an all-atom PDB as the first argument:\n  memble.sh /path/to/protein.pdb\nA relative path is resolved against the directory you started memble in."
+[ -d "$M3_DIR" ] || stop "M3_DIR is not a directory: $M3_DIR" \
+  "M3_DIR points at the Martini 3 lipidome, the directory that holds the lipid\nitp files. Set it to the directory you unpacked the lipidome into:\n  export M3_DIR=/path/to/martini3-lipidome\n  ls \$M3_DIR/*.itp | head"
+[ -z "$PARTNER_PDB" ] || [ -f "$PARTNER_PDB" ] || stop "PARTNER_PDB was not found: $PARTNER_PDB" \
+  "PARTNER_PDB is the peripheral protein that memble places on one leaflet.\nGive the path to its all-atom PDB, or unset PARTNER_PDB to build the membrane\nprotein alone."
+
+case "$NTERM_SIDE" in ""|up|down) ;; *) stop "NTERM_SIDE is '$NTERM_SIDE'" \
+  "NTERM_SIDE takes up (N-terminus on the upper leaflet) or down (on the lower\nleaflet)." ;; esac
+# The axis the protein is oriented on has no sign, so without NTERM_SIDE the
+# protein can be built upside down. Where the leaflets differ that is another
+# system, so the build asks before it starts rather than after it has run.
+if [ -z "$NTERM_SIDE" ] && [ "$UPPER" != "$LOWER" ]; then
+  case " ${MEMBLE_ALLOW:-} " in *" nterm_side "*) ;; *)
+    stop "the two leaflets differ and NTERM_SIDE is not set" \
+  "State which leaflet the N-terminus faces:\n  export NTERM_SIDE=up      (N-terminus on the upper leaflet)\n  export NTERM_SIDE=down    (N-terminus on the lower leaflet)\nFor an antiparallel assembly, or to leave the side to chance:\n  export MEMBLE_ALLOW=nterm_side" ;; esac
+fi
+
+WORK=$(pwd)/${OUTTAG}_work
+rm -rf "$WORK"                     # start clean: remove any previous build output
+mkdir -p "$WORK"; cd "$WORK"; cp "$PEP_AA" input_aa.pdb
+
+# --- parse composition (symmetric or asymmetric) ---
+sed_inplace(){ local e=$1; shift; local f; for f in "$@"; do sed "$e" "$f" > "$f.__si__" && mv "$f.__si__" "$f"; done; }
+
+# step <what memble is doing now>
+# The terminal shows where a build is in the pipeline, and how long it has taken
+# so far. A build that is rerun by the balance pass carries the same clock.
+_STEP=0
+_NSTEP=7
+step(){ _STEP=$((_STEP + 1))
+  printf '>>> [%d/%d] %s  (%ds)\n' "$_STEP" "$_NSTEP" "$1" "$(( $(date +%s) - _MEMBLE_T0 ))"; }
+
+# must <what this step does> <what to do about it> -- <command...>
+# A step that changes the system stops the build when it fails, and it says what
+# to do next. A step that only writes a viewer file keeps "|| true". The
+# distinction matters because a system whose vsites, water, ions or residue
+# numbers were never fixed still starts, still minimizes, and still returns
+# numbers that look ordinary.
+must(){
+  local what=$1 remedy=$2; shift 2
+  [ "$1" = "--" ] && shift
+  if ! "$@"; then
+    stop "$what failed." "$remedy" "$*"
+    MEMBLE_DEGRADED="${MEMBLE_DEGRADED}${MEMBLE_DEGRADED:+; }$what"
+    export MEMBLE_DEGRADED
+  fi
+}
+
 parse_into(){ local tok nm ra hd
   for tok in $1; do IFS=: read -r nm ra hd <<<"$tok"
     eval "$2+=(\"\$nm\")"; eval "$3+=(\"\${ra:-1}\")"; eval "$4+=(\"\${hd:-auto}\")"
@@ -362,6 +375,7 @@ if [ "$PREBUILT_MULTI" = 1 ]; then
   [ -n "$RES_KEEP" ]   || stop "PREBUILT_MULTI=1 needs RES_KEEP" \
   "RES_KEEP names the residues to keep from a prebuilt multimer, one range per\nchain, for example\n  export RES_KEEP='A:54-103;B:54-103'\nThe chain letters are the ones in the input PDB."
   PRE=(--in input_aa.pdb --out oriented_aa.pdb --keep "$RES_KEEP"); [ -n "$TM_CORE" ] && PRE+=(--core "$TM_CORE")
+  [ -n "$NTERM_SIDE" ] && PRE+=(--nterm-side "$NTERM_SIDE")
   "$PY" "$HELPER_PRE" "${PRE[@]}"
 else
   ORI=(--in input_aa.pdb --out oriented_aa.pdb)
@@ -1174,7 +1188,7 @@ echo ">>> build record written to memble_build.json"
 #    memble writes run.sh only after the gate passes, so a build that did not
 #    pass is never handed over as one that is ready to run.
 # ====================================================================
-step "measuring the eight properties of the finished system"
+step "measuring the nine properties of the finished system"
 if [ -f "$HELPER_VERIFY" ]; then
   VERIFY=(--gro system.gro --top system.top --itp-dir "$M3_DIR" --itp-dir .
           --lipids "${ALL[*]}" --water-nm "$WATER_NM"
@@ -1182,9 +1196,14 @@ if [ -f "$HELPER_VERIFY" ]; then
           --leaflet-json leaflet_area.json)
   [ -n "$SS_USED" ]  && VERIFY+=(--ss-string "$SS_USED")
   # the string covers one copy of the protein, and the system carries
-  # N_COPY of them; verify_system.py multiplies the two before comparing
-  VERIFY+=(--n-copy "$N_COPY")
+  # N_COPY of them; verify_system.py multiplies the two before comparing. A
+  # prebuilt assembly is coarse-grained whole, so its string covers every chain.
+  if [ "$PREBUILT_MULTI" = 1 ]; then VERIFY+=(--n-copy 1)
+  else VERIFY+=(--n-copy "$N_COPY"); fi
   [ -n "$TM_RANGE" ] && VERIFY+=(--tm-resids "$TM_RANGE")
+  [ -n "$TM_CORE" ]  && VERIFY+=(--tm-core "$TM_CORE")
+  [ "$MULTI_TM" = 1 ] && VERIFY+=(--multi-tm)
+  [ -n "$NTERM_SIDE" ] && VERIFY+=(--nterm-side "$NTERM_SIDE")
   [ -n "$UPPER" ]    && VERIFY+=(--expect-upper "$UPPER")
   [ -n "$LOWER" ]    && VERIFY+=(--expect-lower "$LOWER")
   if [ -z "$UPPER$LOWER" ] && [ -n "$LIPIDS" ]; then
@@ -1416,7 +1435,7 @@ MDEOF
 # One last line, so a build that ran in the background is read from its tail.
 _NPASS=$(awk '/^RESULT:/{print $2}' memble_report.txt 2>/dev/null)
 echo ""
-echo "MEMBLE ${_NPASS:-DONE}: ${OUTTAG} built in $(elapsed) s, all eight properties measured."
+echo "MEMBLE ${_NPASS:-DONE}: ${OUTTAG} built in $(elapsed) s, all nine properties measured."
 echo ">>> Build complete in $WORK."
 echo ">>> Equilibrate + produce stage-by-stage:  cd $WORK && bash run_md.sh"
 echo ">>> Or copy-paste stages manually from:    $WORK/md_steps.txt"
