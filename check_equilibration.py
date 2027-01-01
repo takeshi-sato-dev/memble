@@ -203,9 +203,11 @@ def main():
     print("")
     if settled and tension_ok:
         result["result"] = "PASS"
-        print("The membrane has settled. The area drift is within the scatter of "
-              "the run, and the bilayer carries no tension that the run can "
-              "separate from zero.")
+        print("The fast part of the relaxation is over: the area drifts by less than "
+              "%.1f %% per ns." % args.drift_tol)
+        print("A stage of a few nanoseconds cannot show a slower relaxation. Plot the "
+              "area of the production run, and leave out the part over which it "
+              "still changes.")
     else:
         result["result"] = "FAIL"
         if not settled:

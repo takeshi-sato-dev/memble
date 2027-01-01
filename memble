@@ -29,6 +29,23 @@ export HELPER_FIXRESID="$HERE/fix_protein_resid.py"
 export HELPER_WHOLE="$HERE/make_protein_whole.py"
 export HELPER_MINDIST="$HERE/check_min_distance.py"
 export HELPER_GENSS="$HERE/gen_ss.py"
+export HELPER_CLEAN="$HERE/clean_pdb.py"
+# the lipid parameters that get_lipidome.sh downloaded, unless M3_DIR says otherwise
+if [ -z "${M3_DIR:-}" ]; then
+  if [ -d "$HERE/M3-Lipid-Parameters/ITPs" ]; then
+    export M3_DIR="$HERE/M3-Lipid-Parameters/ITPs"
+  else
+    echo "The Martini 3 lipid parameters were not found."
+    echo "Download them once:    bash $HERE/get_lipidome.sh"
+    echo "or name a directory:   export M3_DIR=/path/to/the/itp/files"
+    exit 1
+  fi
+fi
+export GMX=${GMX:-gmx}
+# memble --lipids [words]: the names of the lipids, and what they stand for
+if [ "${1:-}" = "--lipids" ]; then
+  shift; exec "$PY" "$HERE/list_lipids.py" --dir "$M3_DIR" "$@"
+fi
 if [ "${N_REP:-1}" -gt 1 ] 2>/dev/null; then
   exec bash "$HERE/build_ensemble.sh" "$@"
 else

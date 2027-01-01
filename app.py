@@ -79,6 +79,10 @@ def build_env(form, helpers_dir):
             env["MULTI_TM_MINLEN"] = str(form["multi_tm_minlen"])
     if form.get("nterm_side") and form["nterm_side"] != "auto":
         env["NTERM_SIDE"] = form["nterm_side"]
+    if form.get("elastic"):
+        env["ELASTIC"] = "1"
+    if form.get("chain"):
+        env["CHAIN"] = form["chain"]
     if form.get("ss_override"):
         env["SS_OVERRIDE"] = form["ss_override"]
     if form.get("z_shift"):
@@ -105,6 +109,7 @@ def build_env(form, helpers_dir):
     env["HELPER_FIXRESID"] = str(Path(helpers_dir) / "fix_protein_resid.py")
     env["HELPER_MINDIST"] = str(Path(helpers_dir) / "check_min_distance.py")
     env["HELPER_GENSS"] = str(Path(helpers_dir) / "gen_ss.py")
+    env["HELPER_CLEAN"] = str(Path(helpers_dir) / "clean_pdb.py")
     if form.get("asym"):
         env["UPPER"] = form["upper"]
         env["LOWER"] = form["lower"]
@@ -237,15 +242,19 @@ def build_page():
     """Tab 1. Assemble a system and write the run files."""
     import streamlit as st
 
-    st.caption("Martini 3 only. Builds CHARMM-GUI-equivalent inputs (GROMACS "
-               "topology, PSF, CRD, staged equilibration) for arbitrary "
-               "compositions, leaflet asymmetry, and peripheral partners.")
+    st.caption("Give a protein structure and the lipids of each leaflet. memble "
+               "builds the Martini 3 system, measures it, and writes the files "
+               "that GROMACS needs to equilibrate and run it.")
 
     here = Path(__file__).resolve().parent
 
     with st.sidebar:
         st.header("Environment")
-        m3_dir = st.text_input("Martini 3 lipidome directory (M3_DIR)", "")
+        _got = here / "M3-Lipid-Parameters" / "ITPs"
+        m3_dir = st.text_input("Martini 3 lipidome directory (M3_DIR)",
+                               str(_got) if _got.is_dir() else "",
+                               help="bash get_lipidome.sh downloads the lipid "
+                                    "parameters, and this field then finds them.")
         gmx = st.text_input("GROMACS 2023 binary (GMX)", "gmx")
         out_dir = st.text_input("Output directory (where the built system is "
                                 "saved)", str(Path(__file__).resolve().parent))
@@ -274,6 +283,12 @@ def build_page():
         if multi_tm:
             multi_tm_minlen = st.text_input(
                 "Minimum helix length counted as a TM helix (residues)", "12")
+        elastic = st.toggle(
+            "Elastic network (ELASTIC)", value=bool(multi_tm),
+            help="Springs between nearby backbone beads hold the fold of the "
+                 "protein. A protein with several TM helices usually needs them. "
+                 "Leave this off for a single helix whose ends should move "
+                 "freely.")
         nterm_side = st.selectbox(
             "N-terminus side (membrane orientation)",
             ["auto", "up", "down"],
@@ -295,6 +310,8 @@ def build_page():
     with col1:
         st.subheader("Protein")
         pep = st.file_uploader("All-atom protein PDB", type=["pdb"])
+        chain = st.text_input("Chain to build (CHAIN), for a file that holds "
+                              "several", "").strip()
         tm_range = st.text_input("TM range override (resSeq, e.g. 65:88)", "")
         # the form takes the value alone; tolerate a pasted "TM_RANGE=65:88"
         tm_range = tm_range.strip().split("=")[-1].strip()
@@ -311,6 +328,15 @@ def build_page():
             res_keep = tm_core = ""
 
         st.subheader("Composition")
+        with st.expander("Look up the name of a lipid"):
+            words = st.text_input("Words, for example  PIP2   or   16:0/18:1 PE", "")
+            if words.strip() and m3_dir and Path(m3_dir).is_dir():
+                import list_lipids
+                hits = [dict(name=n, chains=d, kind=k)
+                        for n, d, k, b in list_lipids.lipids(m3_dir)
+                        if all(w.lower() in (" ".join((n, d, k, b))).lower()
+                               for w in words.split())]
+                st.dataframe(hits, hide_index=True)
         asym = st.toggle("Asymmetric leaflets")
         if not asym:
             lip = st.text_area("Lipids  name:ratio[:head] (space separated)",
@@ -382,7 +408,7 @@ def build_page():
             pep_aa=str(pep_path), m3_dir=m3_dir, gmx=gmx, dssp=dssp,
             ss_override=ss_override, ss_mode=ss_mode, z_shift=z_shift,
             multi_tm=multi_tm, multi_tm_minlen=multi_tm_minlen,
-            nterm_side=nterm_side,
+            nterm_side=nterm_side, chain=chain, elastic=elastic,
             prebuilt_multi=prebuilt_multi, res_keep=res_keep, tm_core=tm_core,
             asym=asym, lipids=lip, upper=upper, lower=lower,
             n_copy=int(n_copy), box_x=(box_x or None), box_y=(box_y or None),
@@ -423,7 +449,7 @@ def build_page():
                 "cd %s\n"
                 "vmd -e view.vmd                 # bonded view: system.psf + trajectory\n"
                 "#   chain P = the proteins, protein = all protein, chain M = membrane\n"
-                "bash run_md.sh 6.0              # minimize, then 6.1 .. 6.6, then prod\n"
+                "NT=8 bash run.sh                # the whole simulation, on 8 cores\n"
                 "cat memble_report.txt           # the nine properties, as measured"
                 % outloc, language="bash")
         else:
@@ -467,6 +493,7 @@ def _preview(st, gro):
     view.setStyle({"chain": "P"}, {"sphere": {"radius": 1.6, "color": "orange"}})
     view.setStyle({"chain": "U"}, {"sphere": {"radius": 1.1, "color": "lightblue"}})
     view.setStyle({"chain": "L"}, {"sphere": {"radius": 1.1, "color": "palegreen"}})
+    view.rotate(-90, "x")            # the bilayer seen from the side
     view.zoomTo()
     components.html(view._make_html(), height=520)
     st.caption("orange: protein   light blue: outer leaflet   green: inner "

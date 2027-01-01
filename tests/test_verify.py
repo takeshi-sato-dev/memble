@@ -339,7 +339,7 @@ def test_a_settled_membrane_passes(tmp_path):
     r = subprocess.run([sys.executable, EQUIL, "--xvg", p],
                        capture_output=True, text=True)
     assert r.returncode == 0
-    assert "settled" in r.stdout
+    assert "relaxation is over" in r.stdout
 
 
 def test_a_drifting_membrane_is_held_back(tmp_path):

@@ -24,3 +24,6 @@ mdout.mdp
 
 # local lipidome / force-field files (obtain from upstream, see README)
 m3lipidome/
+
+# downloaded by get_lipidome.sh
+M3-Lipid-Parameters/

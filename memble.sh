@@ -33,7 +33,7 @@
 #
 set -eo pipefail
 
-MEMBLE_VERSION=1.3.2
+MEMBLE_VERSION=1.4.0
 _SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 _START_DIR=$(pwd)
 _ARG1=${1:-}
@@ -62,6 +62,10 @@ HELPER_MINDIST=${HELPER_MINDIST:-$(dirname "$HELPER_ITP2STRUCT")/check_min_dista
 HELPER_VERIFY=${HELPER_VERIFY:-$(dirname "$HELPER_ITP2STRUCT")/verify_system.py}
 _HELPDIR=$(dirname "$HELPER_ITP2STRUCT")
 HELPER_GENSS=${HELPER_GENSS:-$(dirname "$HELPER_ITP2STRUCT")/gen_ss.py}
+HELPER_CLEAN=${HELPER_CLEAN:-$(dirname "$HELPER_ITP2STRUCT")/clean_pdb.py}
+ELASTIC=${ELASTIC:-0}   # 1 = elastic network on the protein (martinize2 -elastic), which keeps
+                        # the fold of a multi-pass protein. 0 leaves every segment free to move.
+CHAIN=${CHAIN:-}   # the chain to build, for a PDB file that holds several
 PY=${PY:-python3}; MARTINIZE2=${MARTINIZE2:-martinize2}
 
 # composition
@@ -213,7 +217,31 @@ fi
 
 WORK=$(pwd)/${OUTTAG}_work
 rm -rf "$WORK"                     # start clean: remove any previous build output
-mkdir -p "$WORK"; cd "$WORK"; cp "$PEP_AA" input_aa.pdb
+mkdir -p "$WORK"; cd "$WORK"
+
+# A file from the Protein Data Bank holds more than the protein. Keep the
+# protein, and say what was left out.
+if [ -f "$HELPER_CLEAN" ]; then
+  CLN=(--in "$PEP_AA" --out input_aa.pdb)
+  [ -n "$CHAIN" ] && CLN+=(--chain "$CHAIN")
+  [ "$PREBUILT_MULTI" = 1 ] && CLN+=(--keep-all-chains)
+  _rc=0; _MSG=$("$PY" "$HELPER_CLEAN" "${CLN[@]}") || _rc=$?
+  case $_rc in
+    0) [ -z "$_MSG" ] || { echo ">>> reading $(basename "$PEP_AA")"; echo "$_MSG"; } ;;
+    3) stop "$_MSG, and CHAIN is not set" \
+  "memble builds one chain and places copies of it with N_COPY. Name the chain:\n  export CHAIN=A\nTo keep several chains in the arrangement of the file:\n  export PREBUILT_MULTI=1 RES_KEEP='A:54-103;B:54-103'   (your own residues)" ;;
+    *) stop "the protein could not be read: $_MSG" \
+  "Give an all-atom PDB file. A structure that is distributed only as mmCIF has to\nbe saved as PDB first, for example in ChimeraX or PyMOL." ;;
+  esac
+else
+  cp "$PEP_AA" input_aa.pdb
+fi
+
+# The build itself does not need GROMACS, and the run does.
+if ! command -v "$GMX" >/dev/null 2>&1; then
+  echo ">>> WARNING: GROMACS was not found as '$GMX'. The system is built, and the"
+  echo ">>>          simulation needs GROMACS: install it, or set GMX to its path."
+fi
 
 # --- parse composition (symmetric or asymmetric) ---
 sed_inplace(){ local e=$1; shift; local f; for f in "$@"; do sed "$e" "$f" > "$f.__si__" && mv "$f.__si__" "$f"; done; }
@@ -280,15 +308,37 @@ if [ -z "$DSSP" ]; then
 fi
 [ "$SS_MODE" = tm ] || [ -n "$DSSP" ] || [ -n "$SS_OVERRIDE" ] || stop "no usable DSSP was found (DSSP 4.x is not compatible)" \
   "The secondary structure assignment sets the backbone bonded parameters, and\nMartini holds it for the whole run, so memble needs one. Three routes:\n  1. install DSSP 3.x and point at it:   export DSSP=/path/to/mkdssp\n  2. install mdtraj:                     pip install mdtraj\n  3. assign the transmembrane range by hand, with no DSSP at all:\n       export SS_MODE=tm TM_RANGE=619:641\n  4. give the whole string yourself:     export SS_OVERRIDE=CCCHHHH..."
-pick_itp(){ ls $1 2>/dev/null | head -1; }
+pick_itp(){ ls $1 2>/dev/null | head -1 || true; }   # no match is an empty string, not an exit
 M3_CORE_ITP=${M3_CORE_ITP:-$(pick_itp "$M3_DIR/martini_v3.0.0.itp")}
 M3_SOLV_ITP=${M3_SOLV_ITP:-$(pick_itp "$M3_DIR/*solvent*.itp")}
 M3_ION_ITP=${M3_ION_ITP:-$(pick_itp "$M3_DIR/*ion*.itp")}
 M3_FFBONDED_ITP=${M3_FFBONDED_ITP:-$(pick_itp "$M3_DIR/*ffbonded*.itp")}   # v2 lipids only; optional
-for v in M3_CORE_ITP M3_SOLV_ITP M3_ION_ITP; do [ -n "${!v}" ] || stop "$v was not found under $M3_DIR" \
-  "memble looks for the Martini 3 core, solvent and ion itp files in M3_DIR.\nCheck what is there:\n  ls \$M3_DIR/*.itp\nIf the files sit under a different name, set the variable directly, for example\n  export M3_SOLV_ITP=\$M3_DIR/martini_v3.0.0_solvents_v1.itp"; done
+for v in M3_CORE_ITP M3_SOLV_ITP M3_ION_ITP; do
+  case $v in
+    M3_CORE_ITP) _what="the force field (martini_v3.0.0.itp)" ;;
+    M3_SOLV_ITP) _what="the water file (martini_v3.0.0_solvents_v1.itp)" ;;
+    *)           _what="the ion file (martini_v3.0.0_ions_v1.itp)" ;;
+  esac
+  [ -n "${!v}" ] || stop "$_what was not found under $M3_DIR" \
+  "The force field, the water, the ions and the lipids are distributed together.\nDownload them, and leave M3_DIR unset:\n  bash get_lipidome.sh\n  unset M3_DIR\nIf the file is there under another name, give its path:\n  export $v=/path/to/the/file.itp"
+done
 
 # --- route each lipid to the itp that defines it ---
+# suggest_lipids <word>: the lipids that go by this word (PIP2, cardiolipin), with
+# what each name stands for, or else the names that are spelled almost like it
+suggest_lipids(){
+  local hit=""
+  [ -f "$_HELPDIR/list_lipids.py" ] && hit=$("$PY" "$_HELPDIR/list_lipids.py" --dir "$M3_DIR" "$1" 2>/dev/null | head -10 || true)
+  if [ -n "$hit" ]; then
+    printf '%s is not the name of one lipid. Lipids that go by it:\\n' "$1"
+    printf '%s\n' "$hit" | sed 's/^/  /' | awk '{printf "%s\\n", $0}'
+  else
+    printf 'The names that are closest:\\n  '
+    list_lipids | "$PY" -c 'import sys,difflib as d; n=sys.stdin.read().split(); w=sys.argv[1]; c=[x for x in n if sorted(x)==sorted(w)]; c+=[x for x in d.get_close_matches(w,n,8,0.5) if x not in c]; print(" ".join(c[:8]) or "(none)",end="")' "$1"
+    printf '\\n'
+  fi
+}
+list_lipids(){ awk '/^\[ *moleculetype *\]/{g=1;next} g&&NF&&$1!~/^;/{print $1;g=0}' "$M3_DIR"/*.itp | sort -u; }
 find_itp_for_mol(){ local m=$1 f; for f in "$M3_DIR"/*.itp; do
   awk -v mol="$m" '/^\[ *moleculetype *\]/{g=1;next} g&&NF&&$1!~/^;/{if($1==mol)fd=1;g=0} END{exit !fd}' "$f" && { echo "$f"; return 0; }; done; return 1; }
 UNIQ_SRC=()
@@ -296,7 +346,7 @@ in_list(){ local x=$1; shift; case " $* " in *" $x "*) return 0;; *) return 1;; 
 local_for(){ echo "local_$(basename "$1")"; }
 for nm in "${ALL[@]}"; do
   src=$(find_itp_for_mol "$nm") || stop "the lipid '$nm' is in no itp under $M3_DIR" \
-  "Every lipid named in LIPIDS, UPPER or LOWER needs a Martini 3 topology.\nCheck the spelling against what the lipidome holds:\n  grep -h moleculetype -A2 \$M3_DIR/*.itp | grep -i $nm\nA lipid that exists only as a published itp is used by copying that itp into\nM3_DIR; COBY imports its structure from the topology."
+  "Every lipid named in LIPIDS, UPPER or LOWER needs a Martini 3 topology.\n$(suggest_lipids "$nm")\nA lipid that is published elsewhere is used by copying its itp file into M3_DIR.\nmemble makes the structure from the itp file, and nothing else is needed.\nEvery name, with what it stands for:\n  ./memble --lipids"
   in_list "$src" "${UNIQ_SRC[@]}" || UNIQ_SRC+=("$src")
 done
 
@@ -367,6 +417,12 @@ esac
 # the first file of the lipidome that happens to define the molecule.
 find_itp_for_mol(){ local m=$1 f; for f in "${UNIQ_SRC[@]}"; do
   awk -v mol="$m" '/^\[ *moleculetype *\]/{g=1;next} g&&NF&&$1!~/^;/{if($1==mol)fd=1;g=0} END{exit !fd}' "$f" && { echo "$f"; return 0; }; done; return 1; }
+
+# The refined lipidome names its bonded parameters, and one file defines them.
+if [ -z "$M3_FFBONDED_ITP" ] && grep -qE '^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+b_[A-Za-z]' "${UNIQ_SRC[@]}"; then
+  stop "the file of bonded parameters was not found under $M3_DIR" \
+  "The bonds of these lipids are given by name, and the file that defines the names\nis martini_v3.0.0_ffbonded_v2.itp. It is distributed with the lipids:\n  bash get_lipidome.sh\nor copy it into M3_DIR."
+fi
 
 # ====================================================================
 # 1. orient TM along z
@@ -459,6 +515,12 @@ elif [ "$SS_MODE" = dssp-internal ]; then SS_USED=""; SS_SOURCE="dssp-internal"
 else SS_USED="$SS_STR"; SS_SOURCE="dssp"
 fi
 export SS_USED SS_SOURCE
+if [ "$ELASTIC" = 1 ]; then
+  MZ+=(-elastic); echo ">>> ELASTIC=1: an elastic network holds the fold of the protein"
+elif [ "$MULTI_TM" = 1 ]; then
+  echo ">>> NOTE: the helices of this protein are held together by nonbonded interactions"
+  echo ">>>       alone. Martini usually needs an elastic network for that: ELASTIC=1"
+fi
 [ "$WATER_BIAS" -eq 1 ] && MZ+=(-water-bias -water-bias-eps E:-0.5 C:1.0 H:-1.0)
 "$MARTINIZE2" "${MZ[@]}"
 res_count_itp(){ awk '/^\[/{a=($2=="atoms")?1:0;next} a&&NF>0&&$1!~/^;/{print $3}' "$1" | sort -un | wc -l | tr -d ' '; }
@@ -1155,6 +1217,8 @@ fi
   printf '  "input_pdb_sha256": "%s",\n' "$( { sha256sum "$PEP_AA" 2>/dev/null || shasum -a 256 "$PEP_AA" 2>/dev/null; } | awk '{print $1}')"
   printf '  "ss_source": "%s",\n' "$SS_SOURCE"
   printf '  "ss_string": "%s",\n' "$SS_USED"
+  printf '  "chain": "%s",\n' "$CHAIN"
+  printf '  "elastic_network": "%s",\n' "$ELASTIC"
   printf '  "tm_range": "%s",\n' "$TM_RANGE"
   printf '  "tm_core": "%s",\n' "${TM_CORE:-}"
   printf '  "n_copy": "%s",\n' "$N_COPY"
@@ -1441,8 +1505,8 @@ _NPASS=$(awk '/^RESULT:/{print $2}' memble_report.txt 2>/dev/null)
 echo ""
 echo "MEMBLE ${_NPASS:-DONE}: ${OUTTAG} built in $(elapsed) s, all nine properties measured."
 echo ">>> Build complete in $WORK."
-echo ">>> Equilibrate + produce stage-by-stage:  cd $WORK && bash run_md.sh"
-echo ">>> Or copy-paste stages manually from:    $WORK/md_steps.txt"
-echo ">>> View WITH BONDS (CHARMM-GUI style):     cd $WORK && vmd -e view.vmd"
-echo ">>>   (loads system.psf for connectivity, then the trajectory/gro)"
-echo ">>> (legacy all-in-one script:             ./run.sh)"
+echo ">>> Run the whole simulation:   cd $WORK && NT=8 bash run.sh"
+echo ">>>   (NT is the number of cores; the same command continues a stopped run)"
+echo ">>> One stage at a time:        cd $WORK && bash run_md.sh"
+echo ">>> The commands, explained:    $WORK/md_steps.txt"
+echo ">>> Look at the system:         cd $WORK && vmd -e view.vmd"

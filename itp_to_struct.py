@@ -269,6 +269,15 @@ def _is_tail_name(nm):
     return bool(re.match(r"^[CDT]\d+[AB]?$", nm.upper()))
 
 
+def _is_chain_name(nm):
+    """A chain bead that carries the letter of its chain: C1A, D3B, the third
+    chain of a triglyceride (C1C) and the numbered chains of a cardiolipin
+    (C3A1, C3B2). The inositol beads C1 to C4 of a phosphoinositide carry no
+    letter, and a name without one is not read as a chain here.
+    """
+    return bool(re.match(r"^[CDT]\d+[A-D]\d?$", nm.upper()))
+
+
 def pick_head_root(names, adj):
     """Root the orientation at the head bead farthest from the aliphatic tails.
 
@@ -279,8 +288,18 @@ def pick_head_root(names, adj):
     tip for a ganglioside, the choline or sterol hydroxyl for a simple lipid).
     """
     n = len(names)
-    tail_terms = [i for i in range(n) if len(adj[i]) == 1 and _is_tail_name(names[i])]
-    heads = [i for i, nm in enumerate(names) if nm.upper() in HEAD_TOKENS]
+    chain = [i for i in range(n) if _is_chain_name(names[i])]
+    if chain:
+        # A lipid whose chains are lettered: every other bead is the head group,
+        # and the outermost of them is the root. The phosphate of an inositol
+        # lipid is not the outermost bead; the ring and its phosphates are, and
+        # rooting at the phosphate hangs the ring down among the chains.
+        tail_terms = [i for i in chain if len(adj[i]) == 1]
+        heads = [i for i in range(n) if not _is_chain_name(names[i])]
+    else:
+        tail_terms = [i for i in range(n)
+                      if len(adj[i]) == 1 and _is_tail_name(names[i])]
+        heads = [i for i, nm in enumerate(names) if nm.upper() in HEAD_TOKENS]
     if not heads:
         heads = [i for i in range(n) if len(adj[i]) == 1 and not _is_tail_name(names[i])]
     if not heads or not tail_terms:
@@ -536,6 +555,16 @@ def main():
             progressed = True
         if not progressed:
             break
+
+    # COBY turns each lipid from its own head-to-tail axis onto the membrane
+    # normal, and a molecule that stands exactly on the normal stops COBY 1.0.17
+    # with "name 'numpy' is not defined". A lipid with one straight chain is such
+    # a molecule, so it is written with a tilt of half a degree.
+    ax = X[int(np.argmax(depth))] - X[root]
+    if np.linalg.norm(ax[:2]) < 0.004:
+        t = np.radians(0.5)
+        X = X @ np.array([[np.cos(t), 0.0, -np.sin(t)], [0.0, 1.0, 0.0],
+                          [np.sin(t), 0.0, np.cos(t)]])
 
     out = args.out if args.out.endswith(".gro") else args.out + ".gro"
     write_gro(out, mol=args.mol, names=names, X=X)

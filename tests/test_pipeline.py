@@ -1193,6 +1193,70 @@ def test_itp_to_struct_ganglioside_head_up(tmp_path):
         assert z[c] < 0, "%s should be down" % c
 
 
+def _write_lipid(path, mol, beads, bonds):
+    path.write_text(
+        "[ moleculetype ]\n%s 1\n[ atoms ]\n" % mol
+        + "".join("%d C1 1 %s %s %d 0\n" % (i, mol, b, i)
+                  for i, b in enumerate(beads, 1))
+        + "[ bonds ]\n"
+        + "".join("%d %d 1 0.4 1250\n" % b for b in bonds))
+
+
+def _heights(path):
+    L = path.read_text().splitlines()
+    return [(b[10:15].strip(), float(b[36:44])) for b in L[2:2 + int(L[1])]]
+
+
+def test_itp_to_struct_phosphoinositide_ring_up(tmp_path):
+    """The inositol beads of a phosphoinositide are named C1 to C4, like the
+    beads of a chain but without the letter of one. The ring and its phosphates
+    belong in the water, above the phosphate that links them to the glycerol."""
+    beads = ["C1", "C2", "C3", "PO4", "P4", "P5", "GL1", "GL2",
+             "C1A", "D2A", "C3A", "C4A", "C1B", "C2B", "C3B", "C4B"]
+    bonds = [(1, 2), (2, 3), (1, 3), (1, 4), (2, 5), (3, 6), (4, 7), (7, 8),
+             (7, 9), (9, 10), (10, 11), (11, 12), (8, 13), (13, 14), (14, 15),
+             (15, 16)]
+    itp, out = tmp_path / "PIP.itp", tmp_path / "PIP.gro"
+    _write_lipid(itp, "PIP", beads, bonds)
+    run("itp_to_struct.py", "--itp", itp, "--mol", "PIP", "--out", out)
+    z = dict(_heights(out))
+    for b in ("C1", "C2", "C3", "P4", "P5"):
+        assert z[b] > z["GL1"], "%s should be above the glycerol" % b
+    for b in ("C4A", "C4B"):
+        assert z[b] < z["GL1"], "%s should be below the glycerol" % b
+
+
+def test_itp_to_struct_cardiolipin_four_chains_down(tmp_path):
+    """A cardiolipin numbers its chains (C3A1, C3B2), and the bead that links
+    the two phosphates is its head. All four chains hang below it."""
+    half = lambda k: ["PO4%d" % k, "GL1%d" % k, "GL2%d" % k] + [
+        "C%d%s%d" % (i, c, k) for c in "AB" for i in (1, 2, 3)]
+    beads = ["GLC"] + half(1) + half(2)
+    bonds = []
+    for o in (1, 10):
+        p, g1, g2, a, b = o + 1, o + 2, o + 3, o + 4, o + 7
+        bonds += [(1, p), (p, g1), (g1, g2), (g1, a), (a, a + 1), (a + 1, a + 2),
+                  (g2, b), (b, b + 1), (b + 1, b + 2)]
+    itp, out = tmp_path / "CL.itp", tmp_path / "CL.gro"
+    _write_lipid(itp, "CDL", beads, bonds)
+    run("itp_to_struct.py", "--itp", itp, "--mol", "CDL", "--out", out)
+    z = dict(_heights(out))
+    for b in ("C3A1", "C3B1", "C3A2", "C3B2"):
+        assert z[b] < z["GL11"] and z[b] < z["GL12"], "%s should be down" % b
+    assert z["GLC"] == max(z.values())
+
+
+def test_itp_to_struct_single_chain_is_not_exactly_vertical(tmp_path):
+    """COBY 1.0.17 stops on a molecule that already stands on the normal."""
+    itp, out = tmp_path / "FA.itp", tmp_path / "FA.gro"
+    _write_lipid(itp, "FAT", ["COO", "C1A", "C2A", "C3A"], [(1, 2), (2, 3), (3, 4)])
+    run("itp_to_struct.py", "--itp", itp, "--mol", "FAT", "--out", out)
+    L = out.read_text().splitlines()[2:6]
+    xy = [(float(b[20:28]), float(b[28:36])) for b in L]
+    assert abs(xy[0][0] - xy[-1][0]) + abs(xy[0][1] - xy[-1][1]) > 0.004
+    assert float(L[0][36:44]) > float(L[-1][36:44])
+
+
 def _thin_box_gro(path, box_z):
     """A protein spanning z 1..7 in a box of the given height, with water."""
     rows = []

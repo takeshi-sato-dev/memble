@@ -2,34 +2,76 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20684812.svg)](https://doi.org/10.5281/zenodo.20684812)
 
-A composition-general builder for Martini 3 membrane-protein systems, producing
-CHARMM-GUI-equivalent inputs (GROMACS topology, CHARMM PSF and CRD, a staged
-equilibration protocol, and an index file) without CHARMM-GUI. The tool takes an
-all-atom protein structure and a lipid composition and returns a system that is
-ready to minimize, equilibrate, and run in GROMACS 2023.
+memble builds a Martini 3 system of a membrane protein from two things: a protein
+structure and the names of the lipids. It is written for people who want to use
+the current Martini 3 lipid parameters and have not built such a system by hand.
+
+New lipids are published as topology (itp) files. An itp file holds no
+coordinates, so a program that packs a membrane needs a structure of every lipid
+that it does not already know. memble makes that structure from the itp file.
+All 670 lipids of the refined Martini 3 lipidome can be used by name, and a lipid
+that is published elsewhere is added by copying its itp file into one directory.
+
+## Your first system
+
+```
+git clone https://github.com/takeshi-sato-dev/memble.git
+cd memble
+bash setup.sh            # once: the Python tools, in an environment of their own
+bash get_lipidome.sh     # once: the lipid parameters, from the Martini developers
+./memble-gui             # the builder, in a browser
+```
+
+GROMACS 2023 is installed separately and is needed to run the simulation.
+
+The same build from the command line, for rhodopsin as the Protein Data Bank
+distributes it (entry 1U19, which holds two chains, ligands, sugars and water):
+
+```
+CHAIN=A MULTI_TM=1 ELASTIC=1 NTERM_SIDE=up N_COPY=1 BOX_X=12 BOX_Y=12 \
+UPPER="CHOL:30 POPC:40 PSM:30" \
+LOWER="CHOL:30 POPE:15 POLE:25 POPS:25 POP6:5" \
+./memble 1U19.pdb
+
+cd memble_work
+NT=8 bash run.sh         # minimization, equilibration, production
+```
+
+### Which name is which lipid
+
+The names have four characters, and some are easily confused. `POP2` is
+PI(3,4)P2, and PI(4,5)P2 is `POP6`. `--lipids` lists the names with what they
+stand for, and words narrow the list:
+
+```
+./memble --lipids PIP2
+./memble --lipids 16:0/18:1 PE
+```
+
+### When something is wrong
+
+A build that cannot go on says what is wrong and what to do: a lipid name that
+does not exist (with the names that are closest), a file with several chains, a
+missing parameter file, leaflets that differ with no side given for the protein.
+A finished system is measured before the run script is written, and a system that
+does not match the request is not handed over as ready.
 
 ## What it does
 
-Given one all-atom protein PDB, the pipeline:
+1. keeps the protein of a PDB file and reports what was removed,
+2. turns the protein so that its transmembrane helices stand along the membrane
+   normal, with the N-terminus on the side that you name,
+3. coarse-grains the protein with martinize2,
+4. makes a structure of every lipid from its itp file,
+5. packs the lipids around the protein and adds water and ions with COBY,
+6. removes overlaps and sizes the box,
+7. measures nine properties of the finished system,
+8. writes the minimization, the staged equilibration, the production run and one
+   script that runs them in GROMACS, with PSF and CRD files for a viewer.
 
-1. orients the protein so its transmembrane helix lies along z (automatic
-   detection, with an optional residue-range override),
-2. coarse-grains it with martinize2 using secondary structure from DSSP and no
-   global elastic network, so juxtamembrane segments stay flexible,
-3. places a chosen number of copies on a lateral grid,
-4. builds the bilayer, inserts the protein copies, solvates, and adds ions with
-   COBY (Martini 3 native, so cholesterol and other sterols are placed with the
-   correct Martini 3 mapping by construction),
-5. checks leaflet area balance before any molecular dynamics is run,
-6. injects a staged set of position restraints on the protein backbone and on
-   every lipid head bead,
-7. writes the CHARMM PSF, CRD, and PDB with ParmEd,
-8. writes a minimization, a six-stage equilibration, and a production parameter
-   set for GROMACS 2023, plus a single run script.
-
-Lipid composition, leaflet asymmetry, lateral box size, water-layer thickness,
-and temperature are all parameters. Nothing protein-specific or
-composition-specific is hardcoded.
+Lipid composition, leaflet asymmetry, box size, water layer, temperature and the
+number of protein copies are parameters. A peripheral protein can be placed on
+one leaflet.
 
 ## Requirements
 
@@ -45,38 +87,20 @@ downloaded once, as follows.
 
 ### Getting the Martini 3 lipidome
 
-memble places a lipid only if the supplied lipidome defines it, so the itp files
-have to be on disk before the first build. The parameters are the refined
-Martini 3 lipidome of Pedersen et al., ACS Cent. Sci. 2025, 11, 1598, and the
-Martini Force Field Initiative distributes them:
-
-```
-git clone https://github.com/Martini-Force-Field-Initiative/M3-Lipid-Parameters
-```
-
-Collect every itp file into one directory, including `martini_v3.0.0.itp`, the
-ions and the solvents, and give that directory as `M3_DIR`. A build reads the
-directory where it stands, and copies or installs nothing:
-
-```
-M3_DIR=~/m3lipidome
-ls $M3_DIR
-  martini_v3.0.0.itp                        martini_v3.0.0_phospholipids_PC_v2.itp
-  martini_v3.0.0_ions_v1.itp                martini_v3.0.0_sterols_v1.itp
-  martini_v3.0.0_solvents_v1.itp            martini_v3.0_phosphoinositides_v1.0.itp
-  ...
-```
+`bash get_lipidome.sh` downloads the refined Martini 3 lipidome of Pedersen et
+al., ACS Cent. Sci. 2025, 11, 1598, from the repository of the Martini Force
+Field Initiative, with the force field, the ions and the solvents. memble finds
+this copy by itself. To use another set of files, put them in one directory and
+give it as `M3_DIR`. A build reads the directory where it stands.
 
 ## Installation
 
-Two steps, in this order. A build started before `setup.sh` has run stops with
-`command not found`, and that message names neither the tool that is missing nor
-the step that was skipped.
 
 ```
 git clone https://github.com/takeshi-sato-dev/memble.git
 cd memble
 bash setup.sh
+bash get_lipidome.sh
 ```
 
 `setup.sh` creates a virtual environment at `~/memble-venv` (override with
@@ -164,6 +188,9 @@ difference. `memble_build.json` records the difference of every pass in
 | `MEMB_THICK_NM` | 4.0 | approximate bilayer thickness for box height |
 | `TEMP` | 310 | temperature in kelvin |
 | `SALT_M` | 0.15 | NaCl molarity |
+| `M3_DIR` | the download of `get_lipidome.sh` | directory of the itp files |
+| `CHAIN` | unset | the chain to build, for a PDB file that holds several |
+| `ELASTIC` | 0 | `1` adds an elastic network to the protein, which keeps the fold of a multi-pass protein. Leave it off for a single helix whose juxtamembrane segments should move |
 | `TM_RANGE` | auto | residue range for orientation, for example `619:641` |
 | `SS_OVERRIDE` | unset | explicit secondary-structure string (highest priority) |
 | `SS_MODE` | `dssp` | `dssp` runs DSSP in memble and hands the resulting string to martinize2 with `-ss`, so the assignment is recorded in the output; `dssp-internal` lets martinize2 run DSSP itself, and the string is then not recorded; `tm` sets the TM range to helix (GPCRs, multi-helix proteins); `tm` sets the TM range to helix and everything else to coil, so the juxtamembrane stays flexible (single-pass TM and TM-JM peptides) |
@@ -211,10 +238,8 @@ is flipped into a common hemisphere, and the mean of those axes is used as the
 membrane normal. `PREBUILT_MULTI` and `MULTI_TM` address different things:
 `PREBUILT_MULTI` keeps several chains already assembled in the input, while
 `MULTI_TM` orients one chain that crosses the membrane several times. A GPCR is
-a single chain, so it uses `MULTI_TM=1` without `PREBUILT_MULTI`. Note that
-input structures with non-standard residues (bound ligands, lipids, sugars,
-ions) must have those removed before martinize2, which reads standard residues
-only.
+a single chain, so it uses `MULTI_TM=1` without `PREBUILT_MULTI`. Ligands, bound
+lipids, sugars and ions of the input are removed by memble and reported.
 
 martinize2 cannot parse DSSP 4.x. Install a 3.x build, for example
 
