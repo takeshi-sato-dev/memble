@@ -33,7 +33,7 @@
 #
 set -eo pipefail
 
-MEMBLE_VERSION=1.3.0
+MEMBLE_VERSION=1.3.1
 _SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 _START_DIR=$(pwd)
 _ARG1=${1:-}
@@ -100,6 +100,9 @@ N_COPY=${N_COPY:-4}; SPACING_NM=${SPACING_NM:-20}; MARGIN_NM=${MARGIN_NM:-8}
 # 32 by 32 nm build of Section 3.4 carries 114,034 water beads against 90,562
 # at 1.5 nm, which is 15% of the whole system.
 WATER_NM=${WATER_NM:-1.5}; MEMB_THICK_NM=${MEMB_THICK_NM:-4.0}; TEMP=${TEMP:-310}
+# Some systems export TEMP as the directory for temporary files. A path is not a
+# temperature, and written into the run parameters it stops grompp much later.
+case "$TEMP" in */*|*\\*) echo ">>> TEMP=$TEMP names a directory; the temperature is 310 K"; TEMP=310 ;; esac
 # The leaflet area measurement is reported for every build and stops a build only
 # where the difference is too large to come from the packing. The mean area per
 # lipid of a leaflet is the area of the box, less the area the protein occupies
@@ -1203,6 +1206,7 @@ if [ -f "$HELPER_VERIFY" ]; then
   [ -n "$TM_RANGE" ] && VERIFY+=(--tm-resids "$TM_RANGE")
   [ -n "$TM_CORE" ]  && VERIFY+=(--tm-core "$TM_CORE")
   [ "$MULTI_TM" = 1 ] && VERIFY+=(--multi-tm)
+  [ -n "$MULTI_TM_MINLEN" ] && VERIFY+=(--multi-tm-minlen "$MULTI_TM_MINLEN")
   [ -n "$NTERM_SIDE" ] && VERIFY+=(--nterm-side "$NTERM_SIDE")
   [ -n "$UPPER" ]    && VERIFY+=(--expect-upper "$UPPER")
   [ -n "$LOWER" ]    && VERIFY+=(--expect-lower "$LOWER")

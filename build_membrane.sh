@@ -20,6 +20,9 @@ GMX=${GMX:-gmx}; PY=${PY:-python3}
 BOX_X=${BOX_X:-12}; BOX_Y=${BOX_Y:-12}
 WATER_NM=${WATER_NM:-2.0}; MEMB_THICK_NM=${MEMB_THICK_NM:-4.0}
 TEMP=${TEMP:-310}; SALT_M=${SALT_M:-0.15}
+# Some systems export TEMP as the directory for temporary files. A path is not a
+# temperature, and written into the run parameters it stops grompp much later.
+case "$TEMP" in */*|*\\*) echo ">>> TEMP=$TEMP names a directory; the temperature is 310 K"; TEMP=310 ;; esac
 COBY_APL=${COBY_APL:-0.70}; COBY_OPT_STEPS=${COBY_OPT_STEPS:-30}; COBY_PUSH=${COBY_PUSH:-1.0}
 AUTO_BALANCE=${AUTO_BALANCE:-1}; APL_TABLE=${APL_TABLE:-}
 UPPER=${UPPER:-}; LOWER=${LOWER:-}; LIPIDS=${LIPIDS:-}
@@ -194,11 +197,11 @@ cat > run_membrane.sh <<RUN
 #!/usr/bin/env bash
 set -euo pipefail
 ${GMX} grompp -f min.mdp -c system.gro -p system.top -o min.tpr -maxwarn 10
-${GMX} mdrun -deffnm min -v -ntmpi 1 -ntomp ${NTOMP:-8}
+${GMX} mdrun -deffnm min -v -ntmpi 1 -ntomp \${NTOMP:-8}
 ${GMX} grompp -f eq_soft.mdp -c min.gro -p system.top -o eq_soft.tpr -maxwarn 10
-${GMX} mdrun -deffnm eq_soft -v -ntmpi 1 -ntomp ${NTOMP:-8}
+${GMX} mdrun -deffnm eq_soft -v -ntmpi 1 -ntomp \${NTOMP:-8}
 ${GMX} grompp -f eq.mdp -c eq_soft.gro -p system.top -o eq.tpr -maxwarn 10
-${GMX} mdrun -deffnm eq -v -ntmpi 1 -ntomp ${NTOMP:-8}
+${GMX} mdrun -deffnm eq -v -ntmpi 1 -ntomp \${NTOMP:-8}
 echo "DONE: eq.gro eq.xtc  ->  measure with membrane_props.py"
 RUN
 chmod +x run_membrane.sh

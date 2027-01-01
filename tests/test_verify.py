@@ -485,3 +485,47 @@ def test_an_overlap_of_one_residue_with_its_own_copy_is_found():
     d, pair = v.grid_min_distance([5, 6, 5, 6], ["ALA"] * 4, xyz,
                                   np.array([6.0, 6, 6]), 0.12)
     assert abs(d - 0.05) < 1e-6 and pair == ("5:ALA", "5:ALA")
+
+
+def _shift_protein(d, dz):
+    gro = os.path.join(d, "system.gro")
+    with open(gro) as fh:
+        rows = fh.read().split("\n")
+    for i in range(2, 2 + int(rows[1])):
+        if rows[i][5:8] == "ALA":
+            rows[i] = "%s%8.3f%s" % (rows[i][:36], float(rows[i][36:44]) + dz,
+                                     rows[i][44:])
+    with open(gro, "w") as fh:
+        fh.write("\n".join(rows))
+
+
+def test_the_depth_is_read_where_the_range_is_given_per_chain(tmp_path):
+    d = str(tmp_path)
+    write_system(d)
+    args = dict(ss_string="C" * 20, tm_core="A:1-20", water_nm=1.0, min_dist=0.05)
+    _, rep = run_verify(d, nterm_side="down", **args)
+    assert status_of(rep, "protein_placement")["pass"] is True
+    _shift_protein(d, 0.9)
+    _, rep = run_verify(d, nterm_side="down", **args)
+    assert abs(status_of(rep, "protein_placement")["measured"] - 0.9) < 0.05
+    assert status_of(rep, "protein_placement")["pass"] is False
+
+
+def test_the_depth_of_a_multi_pass_chain_is_read_from_its_helices(tmp_path):
+    import numpy as np
+    sys.path.insert(0, ROOT)
+    import verify_system as v
+    resid = list(range(1, 51))
+    ss = "C" * 5 + "H" * 15 + "C" * 5 + "H" * 15 + "C" * 2 + "H" * 5 + "C" * 3
+    sel, label = v.transmembrane_beads(resid, np.ones(50, bool), [], True, ss, 12)
+    assert np.flatnonzero(sel).tolist() == list(range(5, 20)) + list(range(25, 40))
+    assert "2 transmembrane helices" in label
+
+
+def test_a_minor_lipid_that_was_not_placed_fails(tmp_path):
+    d = str(tmp_path)
+    write_system(d, n_upper=100, n_lower=100)
+    _, rep = run_verify(d, expect_upper="CHOL:50 POPC:50",
+                        expect_lower="CHOL:49 POPC:49 POP2_45:2", **ARGS)
+    r = status_of(rep, "composition")
+    assert r["pass"] is False and "POP2_" in r["detail"]

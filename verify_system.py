@@ -40,6 +40,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 from collections import Counter, defaultdict
 
@@ -301,6 +302,46 @@ def chain_residues(resid, is_prot, xyz, split_on_gap):
     return [[(r, float(np.mean(z))) for r, z in c] for c in chains]
 
 
+def transmembrane_beads(resid, is_prot, cores, multi_tm, ss, min_len):
+    """Mask of the beads that should be centered on the midplane, and its name.
+
+    The ranges given for the chains, or the membrane-length helices of a
+    multi-pass chain as orient_tm.py finds them. (None, "") where neither is
+    known.
+    """
+    index, chain, prev, k = {}, -1, None, -1
+    for i in np.flatnonzero(is_prot):
+        if resid[i] != prev:
+            k += 1
+            if prev is None or resid[i] < prev or resid[i] > prev + 1:
+                chain += 1
+            prev = resid[i]
+        index[i] = (chain, k)
+    sel = np.zeros(len(resid), bool)
+    if cores and not multi_tm:
+        have = {}
+        for i, (c, _) in index.items():
+            have.setdefault(c, set()).add(resid[i])
+        take, n = {}, 0
+        for c in sorted(have):
+            a, b = cores[n % len(cores)]
+            if a in have[c] and b in have[c]:
+                take[c] = (a, b)
+                n += 1
+        for i, (c, _) in index.items():
+            sel[i] = c in take and take[c][0] <= resid[i] <= take[c][1]
+        # a range the protein does not hold is a fault of its own
+        return sel, "transmembrane range %s" % ", ".join(
+            "%d-%d" % r for r in sorted(set(cores)))
+    if multi_tm and ss:
+        runs = [m.span() for m in re.finditer("[Hh]{%d,}" % min_len, ss)]
+        for i, (_, k) in index.items():
+            sel[i] = any(a <= k % len(ss) < b for a, b in runs)
+        if runs:
+            return sel, "bundle of %d transmembrane helices" % len(runs)
+    return None, ""
+
+
 def nterm_heights(resid, is_prot, xyz, midplane, cores, multi_tm):
     """Height in nm of the N-terminal end of each chain, positive for up.
 
@@ -361,6 +402,7 @@ def main():
                     help="per-chain transmembrane ranges, 'A:65-88;B:65-88'")
     ap.add_argument("--multi-tm", action="store_true",
                     help="each chain crosses the membrane several times")
+    ap.add_argument("--multi-tm-minlen", type=int, default=12)
     ap.add_argument("--nterm-side", choices=["up", "down"], default=None,
                     help="leaflet the N-terminus of every chain has to face")
     ap.add_argument("--nterm-tol", type=float, default=0.3,
@@ -444,6 +486,9 @@ def main():
     else:
         want_up = parse_ratio(args.expect_upper)
         want_lo = parse_ratio(args.expect_lower)
+        # a .gro file holds five characters of a name: POP2_45 stands as POP2_
+        want_up = {k[:5]: v for k, v in want_up.items()}
+        want_lo = {k[:5]: v for k, v in want_lo.items()}
         counts = {"upper": Counter(), "lower": Counter()}
         # One entry per molecule, and the leaflet from the mean z of that
         # molecule. A lipid is counted whether or not it carries a bead the
@@ -477,7 +522,11 @@ def main():
                 for lipid, w in want.items():
                     f_want = w / tot_w
                     f_got = counts[side].get(lipid, 0) / tot_c
-                    if abs(f_got - f_want) > args.composition_tol:
+                    # a minor lipid is inside the tolerance even when it is absent
+                    if not counts[side].get(lipid, 0) and f_want * tot_c >= 1:
+                        bad.append("%s %s: asked %.3f, none was placed"
+                                   % (side, lipid, f_want))
+                    elif abs(f_got - f_want) > args.composition_tol:
                         bad.append("%s %s: asked %.3f, placed %.3f"
                                    % (side, lipid, f_want, f_got))
             rep.add("composition", not bad,
@@ -493,12 +542,10 @@ def main():
         rep.add("protein_placement", True, "the system holds no protein",
                 skipped=True)
     else:
-        want_res = parse_resids(args.tm_resids)
-        if want_res:
-            sel = np.array([is_prot[i] and resid[i] in want_res
-                            for i in range(len(resn))])
-            label = "transmembrane range %s" % args.tm_resids
-        else:
+        sel, label = transmembrane_beads(
+            resid, is_prot, parse_cores(args.tm_core, args.tm_resids),
+            args.multi_tm, args.ss_string, args.multi_tm_minlen)
+        if sel is None:
             lo, hi = midplane - 1.5, midplane + 1.5
             sel = is_prot & (xyz[:, 2] > lo) & (xyz[:, 2] < hi)
             label = "protein beads within 1.5 nm of the midplane"

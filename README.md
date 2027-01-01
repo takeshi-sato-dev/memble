@@ -159,7 +159,7 @@ difference. `memble_build.json` records the difference of every pass in
 | `N_COPY` | 4 | number of protein copies |
 | `SPACING_NM` | 20 | lateral spacing used for automatic box sizing |
 | `BOX_X`, `BOX_Y` | auto | explicit lateral box dimensions in nm |
-| `WATER_NM` | 2.5 | water layer per side in nm; sets the box height |
+| `WATER_NM` | 1.5 | water beyond the protein on each side, in nm; the box height is the z span of the protein plus twice this |
 | `MEMB_THICK_NM` | 4.0 | approximate bilayer thickness for box height |
 | `TEMP` | 310 | temperature in kelvin |
 | `SALT_M` | 0.15 | NaCl molarity |
@@ -173,9 +173,9 @@ difference. `memble_build.json` records the difference of every pass in
 | `MULTI_TM_MINLEN` | 12 | minimum helix length (residues) counted as a TM helix in `MULTI_TM` orientation |
 | `NTERM_SIDE` | unset | `up` or `down`: the N-terminus faces +z (upper leaflet) or -z (lower leaflet). Required where the two leaflets differ, since the sign of the orientation axis is otherwise arbitrary and the protein can come out inverted. Applies to one chain, to `MULTI_TM` and to `PREBUILT_MULTI`. For a GPCR the N-terminus is extracellular, so `up` puts the extracellular side on the upper leaflet |
 | `RES_KEEP` | unset | per-chain residues to keep with `PREBUILT_MULTI`, e.g. `A:54-103;B:54-103` |
-| `AREA_TOL` | 0.08 | largest leaflet area difference accepted |
+| `AREA_TOL` | 0.25 | largest leaflet area difference accepted |
 | `AREA_HARD_TOL` | 0.25 | an asymmetric build stops above this difference |
-| `MEMBLE_BALANCE_ITER` | 2 | extra builds allowed for the leaflet balance pass; `0` keeps the first build |
+| `MEMBLE_BALANCE_ITER` | 0 | extra builds allowed for the leaflet balance pass; `0` keeps the first build |
 | `MEMBLE_BALANCE_TOL` | `AREA_TOL` | leaflet difference above which the balance pass runs |
 | `MEMBLE_BALANCE_DAMP` | 0.5 | share of the correction that one balance pass applies |
 | `APL_UPPER`, `APL_LOWER` | unset | area per lipid handed to COBY for each leaflet, bypassing the composition estimate |
