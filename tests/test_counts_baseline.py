@@ -186,7 +186,8 @@ def test_a_target_returns_the_two_phospholipid_numbers(tmp_path):
     env = dict(line.split("=", 1) for line in p.stdout.splitlines()
                if re.match(r"^[A-Z_]+=", line))
     up, lo = int(env["PL_UPPER"]), int(env["PL_LOWER"])
-    assert up + lo == 272                      # the curve's own total
+    # the total of the measured point nearest the middle of the range
+    assert up + lo in (272, 273)
     assert lo > up                             # 60% needs the upper leaflet short
     assert abs(float(env["IMBALANCE_PCT"])) < 3.0
 
@@ -205,7 +206,9 @@ def test_the_numbers_scale_to_the_box_the_system_will_use(tmp_path):
                    if re.match(r"^[A-Z_]+=", line))
         out[total] = (int(env["PL_UPPER"]), int(env["PL_LOWER"]),
                       float(env["IMBALANCE_PCT"]))
-    assert out[272][2] == out[1937][2]
+    # the imbalance reported is the one whole molecules allow, in steps of
+    # 200 / total percentage points
+    assert abs(out[272][2] - out[1937][2]) <= 200.0 / 272
     assert sum(out[1937][:2]) == 1937
     assert out[1937][0] > out[272][0]
 

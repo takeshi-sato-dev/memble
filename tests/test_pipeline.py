@@ -206,7 +206,7 @@ def test_leaflet_area_moderate_warns_not_abort(tmp_path):
            [(r, "POPC", "PO4", -2.0) for r in range(101, 186)]
     _write_gro_grid(gro, recs)
     p = run("leaflet_area_check.py", "--gro", gro, "--lipids", "POPC",
-            "--asym", 1, expect_zero=False)
+            "--asym", 1, "--tol", 0.08, expect_zero=False)
     assert p.returncode == 0
     assert "MISMATCH" in p.stdout
     assert "WARNING" in p.stdout

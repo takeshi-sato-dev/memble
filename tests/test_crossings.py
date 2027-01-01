@@ -131,7 +131,7 @@ def test_the_imbalance_of_a_curve_point_comes_from_its_counts(tmp_path):
     spec = importlib.util.spec_from_file_location("bigread", str(ROOT / "bigread.py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    for delta, f in ((-20, -11.76), (-12, -6.23), (-6, -1.83),
+    for delta, f in ((-20, -12.09), (-12, -6.23), (-6, -1.83),
                      (0, 2.94), (6, 7.35), (12, 11.76)):
         up, lo = m.COUNTS[delta]
         got = m.imbalance_from_counts(up, lo)

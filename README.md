@@ -140,7 +140,8 @@ If the two leaflets are not area-balanced, the build stops before any molecular
 dynamics is run and reports the per-leaflet areas, so the composition or box can
 be adjusted and the system rebuilt.
 
-Before it stops, memble tries to correct the counts itself. It measures the areas,
+With `MEMBLE_BALANCE_ITER` above 0, memble tries to correct the counts itself
+before it stops. It measures the areas,
 corrects the area per lipid of each leaflet, and builds again. The pass runs only
 on a difference that exceeds both `MEMBLE_BALANCE_TOL` and twice its own standard
 error, so a difference the size of the measurement scatter is left alone. Each
@@ -264,14 +265,14 @@ antiparallel assembly has no single side; build it with `NTERM_SIDE` unset and
 The leaflet areas are measured, not looked up. Each leaflet is tessellated in
 the membrane plane, with every lipid and every protein bead inside the leaflet
 given the region closer to it than to anything else, and the regions are
-integrated by Monte Carlo under the periodic boundary conditions. memble builds
-the system once, measures, corrects the area per lipid of each leaflet from the
-measurement, and builds again.
+integrated by Monte Carlo under the periodic boundary conditions. The
+measurement finds a failed packing. It does not establish that the numbers of
+lipids leave the two leaflets free of tension.
 
 ## How the equilibration avoids early instability
 
 The six-stage equilibration releases the protein-backbone and lipid-head
-restraints gradually while the time step rises from 2 to 20 fs, the pressure is
+restraints gradually while the time step rises from 5 to 20 fs, the pressure is
 controlled with the c-rescale barostat until the bilayer settles, and the
 Parrinello-Rahman barostat is used only for production. The run script checks
 for the step coordinate files that GROMACS writes when atoms move too far and

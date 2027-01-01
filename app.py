@@ -206,10 +206,10 @@ def curve_solution(points, target, total_pl=0, degree=2):
                               "%.2f%% to %.2f%%" % (target, min(ys), max(ys))})
         return res
     total = total_pl or (points[0]["pl_upper"] + points[0]["pl_lower"])
-    diff = f / 100.0 * total
-    res.update({"ok": True, "imbalance": f, "total_pl": total,
-                "pl_upper": int(round((total + diff) / 2.0)),
-                "pl_lower": int(round((total - diff) / 2.0))})
+    # the pair a build can hold, chosen by the function the command line uses
+    up, down, built = solve_target.buildable(f, total)
+    res.update({"ok": True, "imbalance": built, "total_pl": total,
+                "pl_upper": up, "pl_lower": down})
     sd = [p["sd"] for p in points if p["sd"] is not None]
     slope = float(np.polyval(np.polyder(c), f))
     if sd and abs(slope) > 1e-6:

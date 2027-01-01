@@ -33,7 +33,7 @@
 #
 set -eo pipefail
 
-MEMBLE_VERSION=1.3.1
+MEMBLE_VERSION=1.3.2
 _SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 _START_DIR=$(pwd)
 _ARG1=${1:-}
